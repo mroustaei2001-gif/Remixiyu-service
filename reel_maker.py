@@ -21,18 +21,18 @@ WIDTH = 720
 HEIGHT = 1280
 FPS = 20
 
-# تنظیمات متعادل و تمیز روی کلیپ (با فضای آزاد در وسط برای متن آهنگ)
-WM_TEXT_ALPHA = 165
+# تنظیمات ظاهری قالب
+WM_TEXT_ALPHA = 180
 WM_ICON_OPACITY = 0.94
-CHANNEL_AVATAR_SIZE = 32
+CHANNEL_AVATAR_SIZE = 34
 CHANNEL_AVATAR_OPACITY = 0.96
 
-# پالت‌های رندومِ گرادیانی (هر کلیپ یک پالت ثابت و متمایز می‌گیرد)
-RANDOM_WAVE_PALETTES = [
-    ((65, 240, 245), (125, 165, 250), (180, 105, 245)),   # فیروزه‌ای به آبی یاسی و بنفش
-    ((255, 196, 120), (225, 130, 165), (175, 135, 245)),  # کهربایی گرم + صورتی ملایم + یاسی
-    ((245, 145, 185), (170, 165, 250), (125, 215, 250)),  # صورتی ملایم + یاسی + آبی یخی
-    ((95, 235, 185), (135, 210, 245), (195, 155, 250)),   # نعنایی نرم + آبی ملایم + یاسی کم‌اشباع
+# پالت‌های رندومِ ملایم و شیک برای اکولایزر (رنگ اصلی میله‌ها، رنگ هاله نوری)
+RANDOM_EQ_PALETTES = [
+    ((255, 248, 238), (255, 195, 130)),  # سفید گرم + هاله طلایی/کهربایی (مشابه طرح مرجع)
+    ((242, 252, 255), (110, 220, 255)),  # سفید یخی + هاله آبی آسمانی
+    ((255, 242, 248), (240, 145, 190)),  # سفید صدفی + هاله صورتی ملایم
+    ((245, 242, 255), (175, 140, 255)),  # سفید مهتابی + هاله یاسی نرم
 ]
 
 
@@ -111,7 +111,7 @@ def build_channel_avatar(size: int = CHANNEL_AVATAR_SIZE, font_badge=None) -> Im
             avatar = Image.new("RGBA", (size, size), (0, 0, 0, 0))
             avatar.paste(cropped, (0, 0), mask)
             ImageDraw.Draw(avatar).ellipse(
-                (0, 0, size - 1, size - 1), outline=(255, 255, 255, 195), width=1
+                (0, 0, size - 1, size - 1), outline=(255, 255, 255, 210), width=1
             )
             return apply_opacity(avatar, CHANNEL_AVATAR_OPACITY)
         except Exception as e:
@@ -119,7 +119,7 @@ def build_channel_avatar(size: int = CHANNEL_AVATAR_SIZE, font_badge=None) -> Im
 
     avatar = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(avatar)
-    draw.ellipse((1, 1, size - 2, size - 2), fill=(25, 25, 35, 235), outline=(255, 255, 255, 195), width=1)
+    draw.ellipse((1, 1, size - 2, size - 2), fill=(25, 25, 35, 235), outline=(255, 255, 255, 210), width=1)
     badge_font = font_badge or load_wm_font(max(11, size // 2))
     label = "R"
     bbox = draw.textbbox((0, 0), label, font=badge_font)
@@ -134,12 +134,12 @@ def build_bottom_shadow_overlay(width: int = WIDTH, height: int = HEIGHT) -> Ima
     هاله سایه کاملاً یکنواخت و بدون خط مرز در پایین صفحه:
     با منحنی Smootherstep و بلور عمودی تا انتقال از تصویر به سایه اصلاً به چشم نیاید.
     """
-    shadow_h = int(height * 0.55)
+    shadow_h = int(height * 0.52)
     start_y = height - shadow_h
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    max_alpha = 242
+    max_alpha = 230
     for y in range(start_y, height):
         t = (y - start_y) / max(1, shadow_h - 1)
         t_soft = t ** 1.15
@@ -148,6 +148,41 @@ def build_bottom_shadow_overlay(width: int = WIDTH, height: int = HEIGHT) -> Ima
         draw.line([(0, y), (width - 1, y)], fill=(6, 6, 9, alpha))
 
     return overlay.filter(ImageFilter.GaussianBlur(radius=16))
+
+
+def build_top_right_headphone_overlay(width: int = WIDTH, height: int = HEIGHT) -> Image.Image:
+    """
+    آیکون مینیمال هدفون در گوشه بالا-راست همراه با دو خط عمودیِ محوشونده
+    (الهام‌گرفته از طرح مرجع).
+    """
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    cx = width - 54
+    cy = 56
+    r = 16
+    icon_col = (240, 240, 245, 200)
+
+    # کمان بالایی هدفون
+    draw.arc((cx - r, cy - r, cx + r, cy + r), start=180, end=360, fill=icon_col, width=3)
+    # گوشی چپ و راست هدفون
+    draw.rounded_rectangle((cx - r - 3, cy - 1, cx - r + 4, cy + 12), radius=3, fill=icon_col)
+    draw.rounded_rectangle((cx + r - 4, cy - 1, cx + r + 3, cy + 12), radius=3, fill=icon_col)
+
+    # دو خط عمودیِ ظریف و محوشونده زیر هدفون
+    line_top = cy + 26
+    line_len = 135
+    x1 = cx - 4
+    x2 = cx + 7
+    for dy in range(line_len):
+        t = dy / max(1, line_len - 1)
+        alpha1 = int(155 * ((1.0 - t) ** 1.3))
+        alpha2 = int(115 * ((1.0 - t) ** 1.5))
+        draw.point((x1, line_top + dy), fill=(240, 240, 245, alpha1))
+        if dy < int(line_len * 0.85):
+            draw.point((x2, line_top + dy), fill=(240, 240, 245, alpha2))
+
+    return overlay
 
 
 def parse_time_to_seconds(t_str: str) -> float:
@@ -268,11 +303,11 @@ def _extract_pcm_envelope(
     for i in range(total_frames):
         chunk = samples[i * samples_per_frame : (i + 1) * samples_per_frame]
         if not chunk:
-            out.append(0.06)
+            out.append(0.04)
             continue
         rms = math.sqrt(sum(s * s for s in chunk) / len(chunk)) / 32768.0
-        val = min(1.0, (rms * gain) ** 0.85)
-        out.append(max(0.05, val))
+        val = min(1.0, (rms * gain) ** 0.78)
+        out.append(max(0.03, val))
     return out
 
 
@@ -280,7 +315,8 @@ def extract_rhythm_and_vocal_envelopes(
     audio_path: str, start_sec: float, duration: float, fps: int
 ) -> tuple[list[float], list[float]]:
     """
-    تشخیص مجزا و دقیق‌ترِ ریتم (ضرب/باس) و وکال (صدای خواننده/کلمات تاکیدی).
+    تشخیص مجزای ریتم و وکال با حساسیت بالا روی وکال (صدای خواننده و کلمات تاکیدی):
+    - باند وکال دقیقاً روی محدوده صدای انسان (300Hz تا 3400Hz) با گین بالا و واکنش سریع.
     """
     total_frames = max(1, int(duration * fps))
 
@@ -289,18 +325,19 @@ def extract_rhythm_and_vocal_envelopes(
         start_sec,
         duration,
         total_frames,
-        af_filter="lowpass=f=240:p=1,highpass=f=45:p=1",
-        gain=5.6,
+        af_filter="lowpass=f=220:p=1,highpass=f=45:p=1",
+        gain=5.0,
         sample_rate=8000,
     )
 
+    # فیلتر تخصصی وکال با حساسیت بالا روی صدای خواننده
     vocal_raw = _extract_pcm_envelope(
         audio_path,
         start_sec,
         duration,
         total_frames,
-        af_filter="bandpass=f=1450:w=1600:t=h",
-        gain=6.6,
+        af_filter="highpass=f=320:p=2,lowpass=f=3400:p=2",
+        gain=7.8,
         sample_rate=8000,
     )
 
@@ -312,21 +349,30 @@ def extract_rhythm_and_vocal_envelopes(
 
     prev_r_raw = rhythm_raw[0] if rhythm_raw else 0.2
     prev_v_raw = vocal_raw[0] if vocal_raw else 0.2
-    prev_r_out = 0.22
-    prev_v_out = 0.22
+    prev_r_out = 0.18
+    prev_v_out = 0.15
 
     for r_cur, v_cur in zip(rhythm_raw, vocal_raw):
-        r_hit = max(0.0, r_cur - prev_r_raw) * 2.2
-        if r_cur > rhythm_avg * 1.18:
-            r_hit += (r_cur - rhythm_avg * 1.18) * 0.85
-        r_target = min(1.0, r_cur * 0.88 + r_hit)
-        r_out = max(0.08, r_target * 0.85 + prev_r_out * 0.15)
+        # ریتم ملایم‌تر
+        r_hit = max(0.0, r_cur - prev_r_raw) * 1.8
+        if r_cur > rhythm_avg * 1.2:
+            r_hit += (r_cur - rhythm_avg * 1.2) * 0.7
+        r_target = min(1.0, r_cur * 0.85 + r_hit)
+        r_out = max(0.05, r_target * 0.80 + prev_r_out * 0.20)
 
-        v_accent = max(0.0, v_cur - prev_v_raw) * 1.75
-        if v_cur > vocal_avg * 1.15:
-            v_accent += (v_cur - vocal_avg * 1.15) * 0.80
-        v_target = min(1.0, v_cur * 0.90 + v_accent)
-        v_out = max(0.08, v_target * 0.82 + prev_v_out * 0.18)
+        # وکال بسیار حساس و سریع به شروع کلمات و اوج صدا
+        v_onset = max(0.0, v_cur - prev_v_raw) * 2.6
+        v_boost = 0.0
+        if v_cur > vocal_avg * 1.05:
+            v_boost = (v_cur - vocal_avg * 1.05) * 1.25
+        v_target = min(1.0, v_cur * 0.95 + v_onset + v_boost)
+
+        # حمله سریع (attack) هنگام خواندن و افت روان (release) هنگام مکث
+        if v_target > prev_v_out:
+            v_out = v_target * 0.92 + prev_v_out * 0.08
+        else:
+            v_out = v_target * 0.72 + prev_v_out * 0.28
+        v_out = max(0.04, min(1.0, v_out))
 
         rhythm_env.append(r_out)
         vocal_env.append(v_out)
@@ -337,149 +383,114 @@ def extract_rhythm_and_vocal_envelopes(
     return rhythm_env, vocal_env
 
 
-def _lerp_triple_color(
-    c1: tuple[int, int, int],
-    c2: tuple[int, int, int],
-    c3: tuple[int, int, int],
-    t: float,
-) -> tuple[int, int, int]:
-    """گرادیان سه‌رنگِ نرم از چپ به راست را حساب می‌کند."""
-    t = max(0.0, min(1.0, t))
-    if t < 0.5:
-        k = t * 2.0
-        a, b = c1, c2
-    else:
-        k = (t - 0.5) * 2.0
-        a, b = c2, c3
-    return (
-        int(a[0] + (b[0] - a[0]) * k),
-        int(a[1] + (b[1] - a[1]) * k),
-        int(a[2] + (b[2] - a[2]) * k),
-    )
-
-
-def draw_intertwined_sine_equalizer(
+def draw_symmetrical_dot_bar_equalizer(
     frame: Image.Image,
     f_idx: int,
     rhythm_amp: float,
     vocal_amp: float,
-    palette: tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]],
+    palette: tuple[tuple[int, int, int], tuple[int, int, int]],
 ) -> int:
     """
-    اکولایزر موج‌های سینوسیِ درهم‌تنیده نئونی:
-    - ۵ رشته موجِ هم‌تنیده با فرکانس و فاز متفاوت
-    - هاله نوریِ دو مرحله‌ای و ذرات نوریِ ریز اطراف موج
-    - واکنش رشته‌های اصلی به ریتم و رشته درخشانِ مرکزی به وکال
-    - خط جداکننده ظریف بین اکولایزر و واترمارک
+    اکولایزر متقارنِ خطی-نقطه‌ای (مشابه طرح مرجع) با حساسیت بالا روی وکال:
+    - در مرکز: میله‌های عمودیِ درخشانِ متقارن با ۳ قله (قله اصلی در وسط، دو قله کوچک‌تر در طرفین)
+    - در دو طرف: تبدیل نرم میله‌ها به نقطه‌های ریز و خط‌های افقیِ محوشونده
     """
-    c1, c2, c3 = palette
+    core_col, glow_col = palette
 
-    wave_w = 340
-    wave_h = 96
-    pad = 22
-    canvas_w = wave_w + pad * 2
-    canvas_h = wave_h + pad * 2
+    eq_w = 560
+    eq_h = 110
+    pad = 16
+    canvas_w = eq_w + pad * 2
+    canvas_h = eq_h + pad * 2
 
     start_x = (WIDTH - canvas_w) // 2
-    base_y = HEIGHT - 225
+    base_y = HEIGHT - 280
+    center_y = pad + eq_h // 2
 
-    ambient_glow = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-    tight_glow = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-    overlay = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    glow_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    main_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    draw_glow = ImageDraw.Draw(glow_layer)
+    draw_main = ImageDraw.Draw(main_layer)
 
-    draw_amb = ImageDraw.Draw(ambient_glow)
-    draw_tight = ImageDraw.Draw(tight_glow)
-    draw_main = ImageDraw.Draw(overlay)
+    # خطوط افقیِ بسیار ظریف و محوشونده در منتهاالیه چپ و راست
+    wing_len = 52
+    for dx in range(wing_len):
+        t = dx / max(1, wing_len - 1)
+        alpha = int(140 * (t ** 1.4))
+        # سمت چپ
+        lx = pad + dx
+        draw_main.point((lx, center_y), fill=(core_col[0], core_col[1], core_col[2], alpha))
+        # سمت راست
+        rx = pad + eq_w - 1 - dx
+        draw_main.point((rx, center_y), fill=(core_col[0], core_col[1], core_col[2], alpha))
 
-    center_y = pad + wave_h // 2
-    phase = f_idx * 0.20
+    # بخش میله‌ها و نقطه‌های متقارن در وسط
+    inner_start = pad + wing_len + 6
+    inner_end = pad + eq_w - wing_len - 6
+    inner_w = inner_end - inner_start
+    bar_count = 57  # فرد باشد تا دقیقاً یک میله مرکزی داشته باشیم
+    step_x = inner_w / max(1, bar_count - 1)
+    max_half_h = (eq_h // 2) - 8
+    phase = f_idx * 0.24
 
-    # (فرکانس، سرعت فاز، ضریب ارتفاع، شفافیت، ضخامت، نوع واکنش)
-    strands = [
-        (5.5, 1.00, 1.00, 245, 2, "vocal"),   # موج اصلیِ درخشان (حساس به وکال)
-        (4.2, -0.85, 0.92, 185, 2, "rhythm"), # موج دومِ متقاطع (حساس به ریتم)
-        (6.8, 1.35, 0.72, 145, 1, "rhythm"),  # موج ظریف‌ترِ سریع
-        (3.4, -0.55, 0.80, 120, 1, "both"),   # موج پهنِ پس‌زمینه
-        (8.0, 0.70, 0.50, 95, 1, "vocal"),    # رشته نازکِ هارمونیک
-    ]
+    for i in range(bar_count):
+        # u از -1.0 (چپ) تا +1.0 (راست)؛ 0.0 دقیقاً مرکز
+        u = (i / max(1, bar_count - 1)) * 2.0 - 1.0
+        abs_u = abs(u)
+        x = int(inner_start + i * step_x)
 
-    steps = 85
-    max_amp = (wave_h // 2) - 8
+        # سه قله متقارن: قله اصلی در مرکز (abs_u=0) و دو قله جانبی در abs_u=0.45
+        center_peak = math.exp(-((abs_u / 0.17) ** 2))
+        side_peak = 0.52 * math.exp(-(((abs_u - 0.44) / 0.12) ** 2))
+        profile = center_peak + side_peak
 
-    for freq, speed, amp_scale, alpha, stroke_w, mode in strands:
-        pts = []
-        for s in range(steps + 1):
-            u = s / steps
-            x = pad + int(u * wave_w)
+        # بخش‌های بیرونی (abs_u > 0.65) به نقطه‌های ریز تبدیل می‌شوند
+        if abs_u > 0.66:
+            dot_alpha = int(195 * max(0.25, 1.0 - (abs_u - 0.66) / 0.36))
+            draw_main.ellipse(
+                (x - 1, center_y - 1, x + 1, center_y + 1),
+                fill=(core_col[0], core_col[1], core_col[2], dot_alpha),
+            )
+            continue
 
-            envelope = math.sin(u * math.pi) ** 1.35
+        # وزن‌دهی بسیار بالا به وکال (به‌ویژه در قله مرکزی و میانی)
+        vocal_weight = 0.84 if abs_u < 0.30 else 0.65
+        rhythm_weight = 1.0 - vocal_weight
+        energy = vocal_amp * vocal_weight + rhythm_amp * rhythm_weight
 
-            if mode == "vocal":
-                energy = 0.25 + vocal_amp * 0.85
-            elif mode == "rhythm":
-                energy = 0.25 + rhythm_amp * 0.85
-            else:
-                energy = 0.22 + (rhythm_amp * 0.5 + vocal_amp * 0.5) * 0.80
+        # موج زنده و پویا روی میله‌ها
+        ripple = 0.72 + 0.28 * abs(math.sin(phase - abs_u * 8.5))
+        half_h = int(max_half_h * profile * (0.14 + energy * 1.05) * ripple)
+        half_h = max(2, min(max_half_h, half_h))
 
-            y_offset = math.sin(u * math.pi * freq - phase * speed) * max_amp * amp_scale * energy * envelope
-            y = int(center_y + y_offset)
-            pts.append((x, y, u))
+        bar_w = 3 if abs_u < 0.25 else 2
+        y1 = center_y - half_h
+        y2 = center_y + half_h
 
-        for idx in range(len(pts) - 1):
-            x1, y1, u1 = pts[idx]
-            x2, y2, _ = pts[idx + 1]
-            col = _lerp_triple_color(c1, c2, c3, u1)
+        # هاله نوری پشت میله‌های فعال
+        glow_a = int(min(210, 90 + energy * 120) * min(1.0, profile + 0.2))
+        draw_glow.line([(x, y1), (x, y2)], fill=(glow_col[0], glow_col[1], glow_col[2], glow_a), width=bar_w + 4)
 
-            if stroke_w >= 2:
-                bright = (min(255, col[0] + 50), min(255, col[1] + 50), min(255, col[2] + 50))
-                draw_amb.line([(x1, y1), (x2, y2)], fill=(col[0], col[1], col[2], 125), width=6)
-                draw_tight.line([(x1, y1), (x2, y2)], fill=(col[0], col[1], col[2], 190), width=3)
-                draw_main.line([(x1, y1), (x2, y2)], fill=(bright[0], bright[1], bright[2], alpha), width=stroke_w)
-            else:
-                draw_main.line([(x1, y1), (x2, y2)], fill=(col[0], col[1], col[2], alpha), width=1)
+        # میله اصلی با سرِ گرد
+        draw_main.line([(x, y1), (x, y2)], fill=(core_col[0], core_col[1], core_col[2], 245), width=bar_w)
 
-    # ذرات نوریِ ریز و متحرک اطراف موج
-    for p_idx in range(14):
-        u_p = ((p_idx * 0.073 + f_idx * 0.004) % 0.84) + 0.08
-        px = pad + int(u_p * wave_w)
-        py_shift = math.sin(p_idx * 2.3 + f_idx * 0.12) * (max_amp * 0.85) * (0.4 + rhythm_amp * 0.6)
-        py = int(center_y + py_shift)
-        col = _lerp_triple_color(c1, c2, c3, u_p)
-        p_alpha = int(170 * math.sin(u_p * math.pi))
-        draw_main.ellipse((px - 1, py - 1, px + 1, py + 1), fill=(col[0], col[1], col[2], p_alpha))
+    glow_blurred = glow_layer.filter(ImageFilter.GaussianBlur(radius=6))
+    frame.paste(glow_blurred, (start_x, base_y), glow_blurred)
+    frame.paste(main_layer, (start_x, base_y), main_layer)
 
-    amb_blurred = ambient_glow.filter(ImageFilter.GaussianBlur(radius=10))
-    tight_blurred = tight_glow.filter(ImageFilter.GaussianBlur(radius=3))
-
-    frame.paste(amb_blurred, (start_x, base_y), amb_blurred)
-    frame.paste(tight_blurred, (start_x, base_y), tight_blurred)
-    frame.paste(overlay, (start_x, base_y), overlay)
-
-    # خط جداکننده ظریف بین اکولایزر و واترمارک
-    divider_y = base_y + pad + wave_h + 10
-    div_w = 270
-    div_x0 = (WIDTH - div_w) // 2
-    div_layer = Image.new("RGBA", (WIDTH, 4), (0, 0, 0, 0))
-    div_draw = ImageDraw.Draw(div_layer)
-    for dx in range(0, div_w, 3):
-        u = dx / max(1, div_w)
-        a = int(90 * math.sin(u * math.pi))
-        div_draw.line([(div_x0 + dx, 1), (div_x0 + dx + 3, 1)], fill=(220, 225, 240, a), width=1)
-    frame.paste(div_layer, (0, divider_y), div_layer)
-
-    return divider_y + 4
+    return base_y + pad + eq_h
 
 
-def make_fixed_bottom_watermark(
+def make_framed_bottom_watermark(
     tg_logo: Image.Image,
     ig_logo: Image.Image,
     channel_avatar: Image.Image,
     font_wm,
-    icon_size: int = 15,
+    icon_size: int = 14,
 ) -> Image.Image:
     """
-    عکس کانال را به‌صورت مجزا و جمع‌وجور کنار بخش واترمارک (آیکون‌های TG/IG + متن‌ها)
-    و در یک ترکیب متعادل و هم‌تراز قرار می‌دهد.
+    عکس کانال + آیدی‌های تلگرام و اینستاگرام را به‌صورت شیک و جمع‌وجور می‌سازد
+    و در دو طرف آن دو خط افقیِ ظریفِ محوشونده (مشابه طرح مرجع) قرار می‌دهد.
     """
     temp_img = Image.new("RGBA", (1, 1))
     temp_draw = ImageDraw.Draw(temp_img)
@@ -491,50 +502,62 @@ def make_fixed_bottom_watermark(
     tg_w, tg_h = text_size(TG_TEXT)
     ig_w, ig_h = text_size(IG_TEXT)
 
-    icon_text_gap = 5
-    group_gap = 14
-    avatar_to_wm_gap = 8
-    pad_x = 4
-    pad_y = 3
+    icon_text_gap = 6
+    row_gap = 5
+    avatar_gap = 10
+    wing_gap = 16
+    wing_len = 86
 
-    tg_group_w = icon_size + icon_text_gap + tg_w
-    ig_group_w = icon_size + icon_text_gap + ig_w
-    wm_part_w = tg_group_w + group_gap + ig_group_w
-    wm_part_h = max(icon_size, tg_h, ig_h)
+    text_col_w = max(icon_size + icon_text_gap + tg_w, icon_size + icon_text_gap + ig_w)
+    row_h = max(icon_size, tg_h, ig_h)
+    text_col_h = row_h * 2 + row_gap
 
     avatar_w, avatar_h = channel_avatar.size
-    total_w = avatar_w + avatar_to_wm_gap + wm_part_w + pad_x * 2
-    total_h = max(avatar_h, wm_part_h) + pad_y * 2
+    center_w = avatar_w + avatar_gap + text_col_w
+    total_h = max(avatar_h, text_col_h) + 8
+    total_w = wing_len + wing_gap + center_w + wing_gap + wing_len
 
     block = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(block)
+    mid_y = total_h // 2
 
-    avatar_x = pad_x
-    avatar_y = (total_h - avatar_h) // 2
-    block.paste(channel_avatar, (avatar_x, avatar_y), channel_avatar)
+    # خط افقی محوشونده سمت چپ و راست
+    for dx in range(wing_len):
+        t = dx / max(1, wing_len - 1)
+        a = int(125 * (t ** 1.3))
+        draw.point((dx, mid_y), fill=(230, 230, 235, a))
+        draw.point((total_w - 1 - dx, mid_y), fill=(230, 230, 235, a))
 
-    wm_origin_x = avatar_x + avatar_w + avatar_to_wm_gap
-    wm_origin_y = (total_h - wm_part_h) // 2
-    icon_y = wm_origin_y + (wm_part_h - icon_size) // 2
+    # عکس کانال در مرکز-چپ
+    av_x = wing_len + wing_gap
+    av_y = (total_h - avatar_h) // 2
+    block.paste(channel_avatar, (av_x, av_y), channel_avatar)
 
-    tg_x = wm_origin_x
-    tg_text_y = wm_origin_y + (wm_part_h - tg_h) // 2
-    block.paste(tg_logo, (tg_x, icon_y), tg_logo)
+    # دو ردیف تلگرام و اینستاگرام کنار عکس کانال
+    col_x = av_x + avatar_w + avatar_gap
+    col_y = (total_h - text_col_h) // 2
+
+    # ردیف اول: تلگرام
+    tg_icon_y = col_y + (row_h - icon_size) // 2
+    tg_text_y = col_y + (row_h - tg_h) // 2
+    block.paste(tg_logo, (col_x, tg_icon_y), tg_logo)
     draw.text(
-        (tg_x + icon_size + icon_text_gap, tg_text_y),
+        (col_x + icon_size + icon_text_gap, tg_text_y),
         TG_TEXT,
         font=font_wm,
-        fill=(255, 255, 255, WM_TEXT_ALPHA),
+        fill=(245, 245, 250, WM_TEXT_ALPHA),
     )
 
-    ig_x = tg_x + tg_group_w + group_gap
-    ig_text_y = wm_origin_y + (wm_part_h - ig_h) // 2
-    block.paste(ig_logo, (ig_x, icon_y), ig_logo)
+    # ردیف دوم: اینستاگرام
+    row2_y = col_y + row_h + row_gap
+    ig_icon_y = row2_y + (row_h - icon_size) // 2
+    ig_text_y = row2_y + (row_h - ig_h) // 2
+    block.paste(ig_logo, (col_x, ig_icon_y), ig_logo)
     draw.text(
-        (ig_x + icon_size + icon_text_gap, ig_text_y),
+        (col_x + icon_size + icon_text_gap, ig_text_y),
         IG_TEXT,
         font=font_wm,
-        fill=(255, 255, 255, WM_TEXT_ALPHA),
+        fill=(245, 245, 250, WM_TEXT_ALPHA),
     )
 
     return block
@@ -550,8 +573,8 @@ def build_synced_reel(
 ) -> tuple[bool, str]:
     """
     کلیپ پس‌زمینه را هم‌اندازه تایم موزیک کات می‌زند، صدای اصلی کلیپ را قطع می‌کند،
-    سایه کاملاً محو و بدون مرز در پایین صفحه اعمال می‌کند، اکولایزر موج‌های درهم‌تنیده را
-    با یک پالت رندوم ثابت در پایین قرار می‌دهد و آواتار کانال + واترمارک را زیر آن ذخیره می‌کند.
+    قالب الهام‌گرفته از طرح هدفون + اکولایزر متقارنِ خطی-نقطه‌ایِ حساس به وکال +
+    سایه محو پایین + واترمارک بین دو خط افقی را اعمال می‌کند.
     """
     if not video_path or not os.path.exists(video_path):
         return False, "ابتدا ویدئوی خام بدون واترماک را با دستور .setbg ثبت کنید."
@@ -565,21 +588,22 @@ def build_synced_reel(
 
     duration = min(end_sec - start_sec, float(MAX_DURATION))
 
-    selected_palette = random.choice(RANDOM_WAVE_PALETTES)
-    _log(f"شروع ساخت ریلز {duration:.1f} ثانیه‌ای با پالت رندوم: {selected_palette}")
+    selected_palette = random.choice(RANDOM_EQ_PALETTES)
+    _log(f"شروع ساخت ریلز {duration:.1f} ثانیه‌ای با اکولایزر حساس به وکال و پالت: {selected_palette}")
 
     rhythm_env, vocal_env = extract_rhythm_and_vocal_envelopes(audio_path, start_sec, duration, FPS)
     bottom_shadow = build_bottom_shadow_overlay(WIDTH, HEIGHT)
+    headphone_overlay = build_top_right_headphone_overlay(WIDTH, HEIGHT)
 
     ensure_default_logos()
-    icon_px = 15
+    icon_px = 14
     font_wm = load_wm_font(14)
 
     tg_logo = apply_opacity(Image.open(TG_LOGO_PATH).resize((icon_px, icon_px)), WM_ICON_OPACITY)
     ig_logo = apply_opacity(Image.open(IG_LOGO_PATH).resize((icon_px, icon_px)), WM_ICON_OPACITY)
     channel_avatar = build_channel_avatar(size=CHANNEL_AVATAR_SIZE, font_badge=load_wm_font(14))
 
-    wm_block = make_fixed_bottom_watermark(
+    wm_block = make_framed_bottom_watermark(
         tg_logo=tg_logo,
         ig_logo=ig_logo,
         channel_avatar=channel_avatar,
@@ -589,7 +613,7 @@ def build_synced_reel(
     wm_w, wm_h = wm_block.size
 
     fixed_wm_x = (WIDTH - wm_w) // 2
-    fixed_wm_y = HEIGHT - wm_h - 42
+    fixed_wm_y = HEIGHT - wm_h - 86
 
     is_video = video_path.lower().endswith((".mp4", ".mov", ".mkv", ".webm"))
     vid_input = ["-stream_loop", "-1", "-i", video_path] if is_video else ["-loop", "1", "-i", video_path]
@@ -681,11 +705,12 @@ def build_synced_reel(
 
             frame = Image.frombytes("RGB", (WIDTH, HEIGHT), raw_frame).convert("RGBA")
             frame = Image.alpha_composite(frame, bottom_shadow)
+            frame = Image.alpha_composite(frame, headphone_overlay)
 
-            r_amp = rhythm_env[f_idx] if f_idx < len(rhythm_env) else 0.2
-            v_amp = vocal_env[f_idx] if f_idx < len(vocal_env) else 0.2
+            r_amp = rhythm_env[f_idx] if f_idx < len(rhythm_env) else 0.15
+            v_amp = vocal_env[f_idx] if f_idx < len(vocal_env) else 0.15
 
-            draw_intertwined_sine_equalizer(frame, f_idx, r_amp, v_amp, selected_palette)
+            draw_symmetrical_dot_bar_equalizer(frame, f_idx, r_amp, v_amp, selected_palette)
             frame.paste(wm_block, (fixed_wm_x, fixed_wm_y), wm_block)
 
             try:
@@ -754,7 +779,7 @@ def build_synced_reel(
             return False, f"فایل ویدئویی نهایی ساخته نشد.\n{dec_err[-500:]}"
 
         _log(f"ساخت ویدئو با موفقیت تمام شد ({written_frames} فریم، rc={rc}).")
-        return True, f"ریلز {duration:.0f} ثانیه‌ای با سایه محو پایین و اکولایزر موج درهم‌تنیده آماده شد."
+        return True, f"ریلز {duration:.0f} ثانیه‌ای با قالب جدید و اکولایزر حساس به وکال آماده شد."
 
     except Exception as e:
         _log(f"استثنا در build_synced_reel: {e}")
