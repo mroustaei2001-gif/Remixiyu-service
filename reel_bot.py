@@ -20,15 +20,12 @@ API_ID = int(str(raw_api_id).strip() or "0")
 API_HASH = (os.environ.get("TG_API_HASH") or os.environ.get("API_HASH") or "").strip()
 BOT_TOKEN = (os.environ.get("REEL_BOT_TOKEN") or os.environ.get("BOT_TOKEN") or "").strip()
 
-# آیدی یا یوزرنیم کانال مقصد برای دستور .post (مثال: @remixiyu یا -1001234567890)
 RAW_TARGET_CHANNEL = (os.environ.get("TARGET_CHANNEL") or "@remixiyu").strip()
 TARGET_CHANNEL = int(RAW_TARGET_CHANNEL) if re.fullmatch(r"-?\d+", RAW_TARGET_CHANNEL) else RAW_TARGET_CHANNEL
 
-# اختیاری: آیدی عددی ادمین‌ها با ویرگول (مثلاً "12345678,87654321") تا فقط خودتان بتوانید در کانال پست بگذارید
 RAW_ADMIN_IDS = (os.environ.get("ADMIN_IDS") or "").strip()
 ADMIN_IDS = {int(x.strip()) for x in RAW_ADMIN_IDS.split(",") if x.strip().lstrip("-").isdigit()}
 
-# اختیاری: لینک پروکسی جهت درج در کپشن فایل کامل
 PROXY_LINK = (os.environ.get("PROXY_LINK") or "").strip()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -79,7 +76,6 @@ def _is_photo(msg) -> bool:
 
 
 def _extract_tg_audio_meta(msg) -> tuple[str, str]:
-    """عنوان و خواننده ثبت‌شده در متادیتای پیام تلگرام را می‌خواند."""
     title = ""
     artist = ""
     filename = ""
@@ -93,64 +89,74 @@ def _extract_tg_audio_meta(msg) -> tuple[str, str]:
     return title or filename, artist
 
 
-def _parse_post_args(raw_text: str) -> tuple[str | None, str | None, str | None, str]:
+def _parse_post_args(raw_text: str) -> tuple[str | None, str | None, str | None, str | None, str]:
     """
-    پشتیبانی از دو فرمت ورودی برای .post و .preview:
-    1) تک‌خطی با جداکننده | :
-       .post 00:40 | نام آهنگ | نام خواننده | متن کپشن
-    2) ساده بدون | :
-       .post
-       .post 00:40
-       .post 00:40 متن کپشن دلخواه
+    پشتیبانی از تمام حالت‌های تنظیم دستی تایم دمو:
+    • .post
+    • .post 00:40
+    • .post 00:40 01:20
+    • .post 00:40 | نام آهنگ | خواننده | متن احساسی
+    • .post 00:40 01:20 | نام آهنگ | خواننده | متن احساسی
     """
     raw = (raw_text or "").strip()
     if not raw:
-        return None, None, None, ""
+        return None, None, None, None, ""
 
-    time_re = re.compile(r"^\d{1,2}:\d{2}$|^\d+$")
+    time_re = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$|^\d+$")
 
     if "|" in raw:
         parts = [p.strip() for p in raw.split("|")]
         demo_start = None
-        if parts and time_re.match(parts[0]):
-            demo_start = parts.pop(0)
+        demo_end = None
+        first_tokens = parts[0].split()
+        if first_tokens and time_re.match(first_tokens[0]):
+            demo_start = first_tokens[0]
+            if len(first_tokens) >= 2 and time_re.match(first_tokens[1]):
+                demo_end = first_tokens[1]
+            parts.pop(0)
+
         custom_title = parts[0] if len(parts) >= 1 and parts[0] else None
         custom_artist = parts[1] if len(parts) >= 2 and parts[1] else None
         custom_caption = parts[2] if len(parts) >= 3 and parts[2] else ""
-        return demo_start, custom_title, custom_artist, custom_caption
+        return demo_start, demo_end, custom_title, custom_artist, custom_caption
 
-    tokens = raw.split(None, 1)
+    tokens = raw.split()
     if time_re.match(tokens[0]):
         demo_start = tokens[0]
-        custom_caption = tokens[1].strip() if len(tokens) > 1 else ""
-        return demo_start, None, None, custom_caption
+        if len(tokens) >= 2 and time_re.match(tokens[1]):
+            demo_end = tokens[1]
+            custom_caption = " ".join(tokens[2:]).strip()
+            return demo_start, demo_end, None, None, custom_caption
+        custom_caption = " ".join(tokens[1:]).strip()
+        return demo_start, None, None, None, custom_caption
 
-    return None, None, None, raw
+    return None, None, None, None, raw
 
 
-def _build_channel_captions(title: str, artist: str, custom_caption: str = "") -> tuple[str, str]:
+def _build_channel_captions(
+    title: str, demo_start_mmss: str, custom_caption: str = ""
+) -> tuple[str, str]:
     safe_title = html.escape(title)
-    safe_artist = html.escape(artist)
-    safe_custom = html.escape(custom_caption.strip()) if custom_caption else ""
+    sensory_line = html.escape(custom_caption.strip()) if custom_caption.strip() else "آرامشی که باید شنید 🎧"
+    proxy_html = f'<a href="{html.escape(PROXY_LINK)}">proxy</a>' if PROXY_LINK else "proxy"
 
-    custom_block = f"\n\n{safe_custom}" if safe_custom else ""
-    proxy_block = f'\n🔗 <a href="{html.escape(PROXY_LINK)}">پروکسی رایگان</a>' if PROXY_LINK else ""
-
+    # کپشن دمو دقیقاً مطابق قالب کانال
     demo_caption = (
-        f"🎧 <b>{safe_title}</b>\n"
-        f"🎙 <i>{safe_artist}</i>"
-        f"{custom_block}\n\n"
-        f"🔊 <b>دمو (۴۰ ثانیه)</b>\n"
-        f'🌐 <a href="https://t.me/remixiyu">@remixiyu</a>'
+        f"<b>name: {safe_title}\n"
+        f"Demo⚠️⏯️</b>\n\n"
+        f"<blockquote>🆔 @remixiyu</blockquote>\n\n"
+        f"🛑<b>O.file👇</b>"
     )
 
+    # کپشن موزیک اصلی دقیقاً مطابق قالب کانال
     full_caption = (
-        f"🎵 <b>{safe_title}</b>\n"
-        f"👤 {safe_artist}"
-        f"{custom_block}"
-        f"{proxy_block}\n\n"
-        f'🆔 <a href="https://t.me/remixiyu">@remixiyu</a>\n'
-        f'📸 <a href="https://instagram.com/remixiyu">Instagram</a>'
+        f"<b>name: {safe_title}\n"
+        f"full music ✅⏯️\n"
+        f"{proxy_html}</b>\n\n"
+        f"🎧 <b>پارت دمو (لمس کنید) ⇐ {demo_start_mmss}</b>\n\n"
+        f"<blockquote>{sensory_line}</blockquote>\n"
+        f"<blockquote>🎷 معرفی بهترین ریمیکسها 🎼</blockquote>\n"
+        f"<blockquote>🆔 @remixiyu</blockquote>"
     )
 
     return demo_caption, full_caption
@@ -160,20 +166,16 @@ def _build_channel_captions(title: str, artist: str, custom_caption: str = "") -
 async def handle_start(event):
     await event.reply(
         "ربات آماده است:\n\n"
-        "1️⃣ **برش موزیک (تا ۶۰ ثانیه):**\n"
-        "روی موزیک ریپلای کنید: `.cut 00:00 01:00`\n\n"
-        "2️⃣ **ثبت بک‌گراند ریلز (ویدئو یا عکس خام):**\n"
-        "روی ویدئو/عکس ریپلای کنید: `.setbg`\n\n"
-        "3️⃣ **ساخت ریلز کامل با اکولایزر:**\n"
-        "روی موزیک ریپلای کنید: `.reel 00:00 01:00`\n\n"
-        "4️⃣ **اکولایزر مشکی HD برای کپ‌کات:**\n"
-        "• روی موزیک: `.eq` یا `.eq 00:30 01:30`\n\n"
-        "5️⃣ **ادیت کامل موزیک + دمو و ارسال در کانال:**\n"
-        "• ثبت کاور ثابت کانال: ریپلای روی عکس با `.setcover`\n"
-        "• پیش‌نمایش در چت خودتان: ریپلای روی موزیک با `.preview`\n"
-        "• انتشار مستقیم در کانال: ریپلای روی موزیک با `.post`\n"
-        "• با تنظیم دستی شروع دمو و مشخصات:\n"
-        "`.post 00:40 | نام آهنگ | خواننده | متن کپشن`"
+        "1️⃣ **برش موزیک:** `.cut 00:00 01:00`\n"
+        "2️⃣ **ثبت بک‌گراند ریلز:** `.setbg`\n"
+        "3️⃣ **ساخت ریلز کامل:** `.reel 00:00 01:00`\n"
+        "4️⃣ **اکولایزر مشکی HD (بالانس ریتم+وکال):** `.eq 00:30 01:30`\n\n"
+        "5️⃣ **ارسال فوری موزیک به کانال (بدون سیکل زمانی):**\n"
+        "• ثبت کاور کانال: `.setcover`\n"
+        "• پیش‌نمایش در چت خودتان: `.preview 00:40`\n"
+        "• انتشار فوری در کانال: `.post 00:40` یا `.post 00:40 01:20`\n"
+        "• با نام و کپشن دلخواه:\n"
+        "`.post 00:40 | نام آهنگ | خواننده | متن کوتاه`"
     )
 
 
@@ -200,7 +202,6 @@ async def handle_setbg(event):
         await status.edit("❌ ذخیره بک‌گراند ناموفق بود.")
         return
 
-    _log(f"بک‌گراند ذخیره شد: {BG_VIDEO_PATH} ({os.path.getsize(BG_VIDEO_PATH)} bytes)")
     await status.edit("✅ بک‌گراند ریلز ذخیره شد.")
 
 
@@ -241,7 +242,7 @@ async def handle_cut(event):
 
     args = (event.pattern_match.group(1) or "").strip().split()
     if len(args) < 2:
-        await event.reply("❌ فرمت صحیح: `.cut زمان_شروع زمان_پایان` (مثال: `.cut 00:00 01:00`)")
+        await event.reply("❌ فرمت صحیح: `.cut زمان_شروع زمان_پایان`")
         return
 
     start_str, end_str = args[0], args[1]
@@ -273,7 +274,7 @@ async def handle_reel(event):
         return
 
     if not os.path.exists(BG_VIDEO_PATH) or os.path.getsize(BG_VIDEO_PATH) == 0:
-        await event.reply("❌ ابتدا یک ویدئو یا عکس خام بدون واترماک بفرستید و با `.setbg` ثبت کنید.")
+        await event.reply("❌ ابتدا یک ویدئو یا عکس خام بفرستید و با `.setbg` ثبت کنید.")
         return
 
     raw_arg = (event.pattern_match.group(1) or "").strip()
@@ -284,7 +285,6 @@ async def handle_reel(event):
 
     start_str, end_str = time_tokens[0], time_tokens[1]
     status = await event.reply("🎬 در حال ساخت ریلز با اکولایزر...")
-    _log(f"درخواست ساخت ریلز دریافت شد: {start_str} تا {end_str}")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         src_audio = os.path.join(tmpdir, "track_audio")
@@ -319,11 +319,7 @@ async def handle_reel(event):
 async def handle_eq(event):
     reply = await event.get_reply_message()
     if not _is_audio_or_voice(reply):
-        await event.reply(
-            "❌ روی یک فایل موزیک ریپلای کنید و یکی از دستورهای زیر را بفرستید:\n"
-            "• `.eq` (کل موزیک تا ۶۰ ثانیه)\n"
-            "• `.eq 00:30 01:30` (بازه مشخص)"
-        )
+        await event.reply("❌ روی یک فایل موزیک ریپلای کنید و `.eq` یا `.eq 00:30 01:30` بفرستید.")
         return
 
     raw_arg = (event.pattern_match.group(1) or "").strip()
@@ -340,8 +336,7 @@ async def handle_eq(event):
     start_str = time_tokens[0] if len(time_tokens) >= 1 else None
     end_str = time_tokens[1] if len(time_tokens) >= 2 else None
 
-    status = await event.reply("🎛 در حال ساخت اکولایزر مشکی HD (30fps)...")
-    _log(f"درخواست اکولایزر مشکی دریافت شد: start={start_str}, end={end_str}, color={use_random_palette}")
+    status = await event.reply("🎛 در حال ساخت اکولایزر مشکی (بالانس ریتم+وکال)...")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         src_audio = os.path.join(tmpdir, "eq_audio")
@@ -393,20 +388,20 @@ async def handle_channel_post(event):
     reply = await event.get_reply_message()
     if not _is_audio_or_voice(reply):
         await event.reply(
-            "❌ روی فایل موزیک ریپلای کنید و دستور را بفرستید:\n"
-            "• ساده: `.post` یا `.preview`\n"
-            "• با زمان شروع دمو: `.post 00:40`\n"
-            "• کامل: `.post 00:40 | نام آهنگ | خواننده | متن کپشن`"
+            "❌ روی فایل موزیک ریپلای کنید:\n"
+            "• شروع دمو دستی (۴۰ ثانیه): `.post 00:40`\n"
+            "• شروع و پایان دمو دستی: `.post 00:40 01:20`\n"
+            "• کامل: `.post 00:40 | نام آهنگ | خواننده | متن کوتاه`"
         )
         return
 
     raw_arg = event.pattern_match.group(2) or ""
-    demo_start, custom_title, custom_artist, custom_caption = _parse_post_args(raw_arg)
+    demo_start, demo_end, custom_title, custom_artist, custom_caption = _parse_post_args(raw_arg)
     fb_title, fb_artist = _extract_tg_audio_meta(reply)
 
     target_chat = TARGET_CHANNEL if cmd_name == "post" else event.chat_id
     action_label = f"کانال ({TARGET_CHANNEL})" if cmd_name == "post" else "پیش‌نمایش"
-    status = await event.reply(f"🎧 در حال ادیت متادیتا، کاور و ساخت دمو برای {action_label}...")
+    status = await event.reply(f"🎧 در حال ادیت موزیک و ساخت دمو برای {action_label}...")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         src_audio = os.path.join(tmpdir, "raw_track")
@@ -423,6 +418,7 @@ async def handle_channel_post(event):
                     audio_path=downloaded,
                     workdir=tmpdir,
                     demo_start_str=demo_start,
+                    demo_end_str=demo_end,
                     custom_title=custom_title,
                     custom_artist=custom_artist,
                     fallback_title=fb_title,
@@ -442,12 +438,12 @@ async def handle_channel_post(event):
 
         demo_caption, full_caption = _build_channel_captions(
             title=result["title"],
-            artist=result["artist"],
+            demo_start_mmss=result["demo_start_mmss"],
             custom_caption=custom_caption,
         )
 
         try:
-            # ۱. ارسال دموی ۴۰ ثانیه‌ای ویس
+            # ۱. ارسال دموی ویس
             await client.send_file(
                 target_chat,
                 file=result["demo_path"],
@@ -462,7 +458,7 @@ async def handle_channel_post(event):
                 ],
             )
 
-            # ۲. ارسال فایل کامل MP3 با کاور و تگ‌های اختصاصی کانال
+            # ۲. ارسال فایل کامل MP3 با کاور و فرمت Title - @remixiyu
             await client.send_file(
                 target_chat,
                 file=result["full_path"],
@@ -472,7 +468,7 @@ async def handle_channel_post(event):
                 attributes=[
                     DocumentAttributeAudio(
                         duration=result["duration"],
-                        title=result["title"],
+                        title=result["tagged_title"],
                         performer=result["artist"],
                     )
                 ],
@@ -480,14 +476,14 @@ async def handle_channel_post(event):
         except Exception as e:
             await status.edit(
                 f"❌ خطا در ارسال به {action_label}: {e}\n"
-                "مطمئن شوید ربات در کانال ادمین با دسترسی ارسال پست است."
+                "مطمئن شوید ربات در کانال ادمین با دسترسی Post Messages است."
             )
             return
 
         if cmd_name == "post":
             await status.edit(
-                f"✅ موزیک **{result['title']}** همراه با دموی {result['demo_duration']} ثانیه‌ای "
-                f"(شروع از ثانیه {result['demo_start']}) در کانال `{TARGET_CHANNEL}` منتشر شد."
+                f"✅ موزیک **{result['title']}** (دمو از `{result['demo_start_mmss']}` به مدت {result['demo_duration']} ثانیه) "
+                f"بلافاصله در کانال `{TARGET_CHANNEL}` منتشر شد."
             )
         else:
             await status.delete()
