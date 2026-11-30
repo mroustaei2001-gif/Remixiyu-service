@@ -26,10 +26,10 @@ WIDTH = 720
 HEIGHT = 1280
 FPS = 20
 
-# تنظیمات خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (مخصوص کپ‌کات و کم‌مصرف در رم)
-EQ_ONLY_WIDTH = 900
-EQ_ONLY_HEIGHT = 240
-EQ_ONLY_FPS = 24
+# تنظیمات خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (بهینه برای کانتینر و کپ‌کات)
+EQ_ONLY_WIDTH = 720
+EQ_ONLY_HEIGHT = 180
+EQ_ONLY_FPS = 20
 
 # تنظیمات ظاهری قالب ریلز
 WM_TEXT_ALPHA = 180
@@ -140,10 +140,7 @@ def build_channel_avatar(size: int = CHANNEL_AVATAR_SIZE, font_badge=None) -> Im
 
 
 def build_bottom_shadow_overlay(width: int = WIDTH, height: int = HEIGHT) -> Image.Image:
-    """
-    هاله سایه کاملاً یکنواخت و بدون خط مرز در پایین صفحه:
-    با منحنی Smootherstep و بلور عمودی تا انتقال از تصویر به سایه اصلاً به چشم نیاید.
-    """
+    """هاله سایه کاملاً یکنواخت و بدون خط مرز در پایین صفحه."""
     shadow_h = int(height * 0.52)
     start_y = height - shadow_h
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -325,7 +322,6 @@ def _normalize_dynamic_envelope(
     """
     نرمال‌سازی هوشمند بر اساس داینامیک واقعی آهنگ:
     - کف سکوت (صدک ۱۰) را صفر می‌کند و اوج واقعی (صدک ۹۸) را روی ۱ می‌برد.
-    - با منحنی gamma، تفاوت سکوت و شروع وکال کاملاً واضح می‌شود.
     """
     if not raw_vals:
         return []
@@ -456,7 +452,8 @@ def draw_symmetrical_dot_bar_equalizer(
         draw_glow.line([(x, y1), (x, y2)], fill=(glow_col[0], glow_col[1], glow_col[2], glow_a), width=bar_w + 4)
         draw_main.line([(x, y1), (x, y2)], fill=(core_col[0], core_col[1], core_col[2], 245), width=bar_w)
 
-    glow_blurred = glow_layer.filter(ImageFilter.GaussianBlur(radius=6))
+    glow_small = glow_layer.resize((canvas_w // 4, canvas_h // 4), Image.Resampling.BILINEAR)
+    glow_blurred = glow_small.resize((canvas_w, canvas_h), Image.Resampling.BILINEAR)
     frame.paste(glow_blurred, (start_x, base_y), glow_blurred)
     frame.paste(main_layer, (start_x, base_y), main_layer)
 
@@ -653,15 +650,16 @@ def build_synced_reel(
         output_path,
     ]
 
-    dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    enc_proc = subprocess.Popen(
+        enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    )
 
     frame_bytes_len = WIDTH * HEIGHT * 3
     total_frames = max(1, int(duration * FPS))
     written_frames = 0
 
     try:
-        _log(f"پردازش {total_frames} فریم آغاز شد...")
         for f_idx in range(total_frames):
             raw_frame = dec_proc.stdout.read(frame_bytes_len) if dec_proc.stdout else b""
             if not raw_frame or len(raw_frame) < frame_bytes_len:
@@ -686,16 +684,19 @@ def build_synced_reel(
             except (BrokenPipeError, ValueError, OSError):
                 break
 
-        if dec_proc.stdout and not dec_proc.stdout.closed:
+        if dec_proc.stdout:
             try:
-                dec_proc.stdout.close()
+                if not dec_proc.stdout.closed:
+                    dec_proc.stdout.close()
             except Exception:
                 pass
-        if enc_proc.stdin and not enc_proc.stdin.closed:
+        if enc_proc.stdin:
             try:
-                enc_proc.stdin.close()
+                if not enc_proc.stdin.closed:
+                    enc_proc.stdin.close()
             except Exception:
                 pass
+            enc_proc.stdin = None
 
         try:
             dec_proc.wait(timeout=30)
@@ -703,11 +704,14 @@ def build_synced_reel(
             pass
 
         enc_err = ""
-        try:
-            _, enc_err_bytes = enc_proc.communicate(timeout=60)
-            enc_err = (enc_err_bytes or b"").decode("utf-8", errors="ignore").strip()
-        except Exception:
-            pass
+        if enc_proc.stderr:
+            try:
+                enc_err = enc_proc.stderr.read().decode("utf-8", errors="ignore").strip()
+                enc_proc.stderr.close()
+            except Exception:
+                pass
+
+        enc_proc.wait(timeout=90)
 
         rc = enc_proc.returncode
         file_ready = (
@@ -720,7 +724,7 @@ def build_synced_reel(
             if rc == -9:
                 return False, "خطا در ffmpeg (کد -9): رم کانتینر در لحظه انکود پر شد."
             if not file_ready:
-                return False, f"خطا در ffmpeg (کد {rc}):\n{enc_err[-1000:]}"
+                return False, f"خطا در ffmpeg (کد {rc}):\n{enc_err[-800:]}"
 
         if not file_ready:
             return False, "فایل ویدئویی نهایی ساخته نشد."
@@ -734,7 +738,7 @@ def build_synced_reel(
                     p.kill()
                 except Exception:
                     pass
-        return False, f"خطا در ساخت ویدئو: {str(e)[:300]}"
+        return False, f"خطا در ساخت ویدئو: {type(e).__name__}: {str(e)[:250]}"
 
 
 # ============================================================
@@ -752,7 +756,7 @@ def render_hd_black_equalizer_frame(
     height: int = EQ_ONLY_HEIGHT,
 ) -> Image.Image:
     """
-    رندر فریم اکولایزر HD کاملاً واقعی (بدون موج مصنوعی استیکری):
+    رندر فریم اکولایزر واقعی (بدون موج مصنوعی استیکری):
     - قله وسط مستقیماً با صدای خواننده (vocal_amp) بالا و پایین می‌رود
     - دو قله جانبی با ترکیب ریتم و هارمونیک حرکت می‌کنند
     - کناره‌های چپ و راست کاملاً آرام و نقطه‌ای می‌مانند
@@ -767,8 +771,8 @@ def render_hd_black_equalizer_frame(
     draw_main = ImageDraw.Draw(main_layer)
 
     center_y = height // 2
-    pad_x = 40
-    wing_len = 78
+    pad_x = 32
+    wing_len = 62
 
     for dx in range(wing_len):
         t = dx / max(1, wing_len - 1)
@@ -779,8 +783,8 @@ def render_hd_black_equalizer_frame(
         draw_main.line([(lx, center_y), (lx, center_y + 1)], fill=col)
         draw_main.line([(rx, center_y), (rx, center_y + 1)], fill=col)
 
-    inner_start = pad_x + wing_len + 12
-    inner_end = width - pad_x - wing_len - 12
+    inner_start = pad_x + wing_len + 10
+    inner_end = width - pad_x - wing_len - 10
     inner_w = inner_end - inner_start
     bar_count = 57
     step_x = inner_w / max(1, bar_count - 1)
@@ -795,7 +799,7 @@ def render_hd_black_equalizer_frame(
             fade = max(0.20, 1.0 - (abs_u - 0.65) / 0.37)
             dot_alpha = int(205 * fade)
             draw_main.ellipse(
-                (x - 1, center_y - 1, x + 2, center_y + 2),
+                (x - 1, center_y - 1, x + 1, center_y + 1),
                 fill=(core_col[0], core_col[1], core_col[2], dot_alpha),
             )
             continue
@@ -829,7 +833,9 @@ def render_hd_black_equalizer_frame(
             fill=(core_col[0], core_col[1], core_col[2], 252),
         )
 
-    glow_blurred = glow_layer.filter(ImageFilter.GaussianBlur(radius=6))
+    # هاله نرم با مصرف بسیار کم CPU/RAM
+    glow_small = glow_layer.resize((width // 4, height // 4), Image.Resampling.BILINEAR)
+    glow_blurred = glow_small.resize((width, height), Image.Resampling.BILINEAR)
     out = Image.alpha_composite(bg, glow_blurred)
     out = Image.alpha_composite(out, main_layer)
     return out.convert("RGB")
@@ -896,7 +902,7 @@ def build_black_eq_video(
             trimmed_wav,
         ]
         trim_res = subprocess.run(
-            trim_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60
+            trim_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60
         )
         if trim_res.returncode != 0 or not os.path.exists(trimmed_wav) or os.path.getsize(trimmed_wav) < 1000:
             t_err = (trim_res.stderr or b"").decode("utf-8", errors="ignore").strip()
@@ -958,7 +964,7 @@ def build_black_eq_video(
         ]
 
         enc_proc = subprocess.Popen(
-            enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
         )
         written_frames = 0
 
@@ -983,14 +989,23 @@ def build_black_eq_video(
             except (BrokenPipeError, ValueError, OSError):
                 break
 
-        if enc_proc.stdin and not enc_proc.stdin.closed:
+        if enc_proc.stdin:
             try:
-                enc_proc.stdin.close()
+                if not enc_proc.stdin.closed:
+                    enc_proc.stdin.close()
+            except Exception:
+                pass
+            enc_proc.stdin = None
+
+        enc_err = ""
+        if enc_proc.stderr:
+            try:
+                enc_err = enc_proc.stderr.read().decode("utf-8", errors="ignore").strip()
+                enc_proc.stderr.close()
             except Exception:
                 pass
 
-        _, enc_err_bytes = enc_proc.communicate(timeout=90)
-        enc_err = (enc_err_bytes or b"").decode("utf-8", errors="ignore").strip()
+        enc_proc.wait(timeout=90)
 
         if enc_proc.returncode not in (0, None):
             if enc_proc.returncode == -9:
@@ -1008,7 +1023,7 @@ def build_black_eq_video(
         if enc_proc is not None and enc_proc.poll() is None:
             try:
                 enc_proc.kill()
-                enc_proc.communicate(timeout=5)
+                enc_proc.wait(timeout=5)
             except Exception:
                 pass
         if os.path.exists(trimmed_wav):
@@ -1194,7 +1209,7 @@ def prepare_channel_music_package(
 
     try:
         subprocess.run(
-            full_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90
+            full_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=90
         )
     except subprocess.TimeoutExpired:
         return False, "زمان پردازش فایل کامل موزیک بیش از حد طولانی شد."
@@ -1246,7 +1261,7 @@ def prepare_channel_music_package(
 
     try:
         subprocess.run(
-            demo_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60
+            demo_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60
         )
     except subprocess.TimeoutExpired:
         return False, "زمان ساخت دموی ویس بیش از حد طولانی شد."
