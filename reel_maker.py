@@ -37,12 +37,11 @@ WM_ICON_OPACITY = 0.94
 CHANNEL_AVATAR_SIZE = 34
 CHANNEL_AVATAR_OPACITY = 0.96
 
-# پالت‌های رندومِ ملایم و شیک برای اکولایزر (رنگ اصلی میله‌ها، رنگ هاله نوری)
 RANDOM_EQ_PALETTES = [
-    ((255, 248, 238), (255, 195, 130)),  # سفید گرم + هاله طلایی/کهربایی
-    ((242, 252, 255), (110, 220, 255)),  # سفید یخی + هاله آبی آسمانی
-    ((255, 242, 248), (240, 145, 190)),  # سفید صدفی + هاله صورتی ملایم
-    ((245, 242, 255), (175, 140, 255)),  # سفید مهتابی + هاله یاسی نرم
+    ((255, 248, 238), (255, 195, 130)),
+    ((242, 252, 255), (110, 220, 255)),
+    ((255, 242, 248), (240, 145, 190)),
+    ((245, 242, 255), (175, 140, 255)),
 ]
 
 
@@ -74,7 +73,6 @@ def ensure_default_logos():
 
 
 def apply_opacity(img: Image.Image, alpha_factor: float) -> Image.Image:
-    """شفافیت تصویر RGBA را بر اساس ضریب alpha_factor تنظیم می‌کند."""
     rgba = img.convert("RGBA")
     r, g, b, a = rgba.split()
     a = a.point(lambda p: max(0, min(255, int(p * alpha_factor))))
@@ -97,7 +95,6 @@ def load_wm_font(size: int = 14):
 
 
 def build_channel_avatar(size: int = CHANNEL_AVATAR_SIZE, font_badge=None) -> Image.Image:
-    """عکس کانال را به‌صورت دایره‌ای و جمع‌وجور کنار واترمارک آماده می‌کند."""
     src_path = None
     if os.path.exists(CHANNEL_LOGO_PATH):
         src_path = CHANNEL_LOGO_PATH
@@ -140,7 +137,6 @@ def build_channel_avatar(size: int = CHANNEL_AVATAR_SIZE, font_badge=None) -> Im
 
 
 def build_bottom_shadow_overlay(width: int = WIDTH, height: int = HEIGHT) -> Image.Image:
-    """هاله سایه کاملاً یکنواخت و بدون خط مرز در پایین صفحه."""
     shadow_h = int(height * 0.52)
     start_y = height - shadow_h
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -158,7 +154,6 @@ def build_bottom_shadow_overlay(width: int = WIDTH, height: int = HEIGHT) -> Ima
 
 
 def build_top_right_headphone_overlay(width: int = WIDTH, height: int = HEIGHT) -> Image.Image:
-    """آیکون مینیمال هدفون در گوشه بالا-راست همراه با دو خط عمودیِ محوشونده."""
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
@@ -198,8 +193,13 @@ def parse_time_to_seconds(t_str: str) -> float:
     raise ValueError("فرمت زمان نامعتبر است. مثال درست: 00:35")
 
 
+def format_seconds_mmss(sec: float) -> str:
+    total = max(0, int(round(sec)))
+    m, s = divmod(total, 60)
+    return f"{m:02d}:{s:02d}"
+
+
 def _get_audio_duration(audio_path: str) -> float:
-    """مدت زمان دقیق فایل صوتی را با ffprobe می‌خواند."""
     cmd = [
         "ffprobe",
         "-v",
@@ -223,7 +223,6 @@ def _get_audio_duration(audio_path: str) -> float:
 def cut_audio_segment(
     audio_path: str, output_audio_path: str, start_str: str, end_str: str
 ) -> tuple[bool, float, str]:
-    """برش دقیق موزیک بین زمان شروع و پایان (حداکثر ۶۰ ثانیه)."""
     if not audio_path or not os.path.exists(audio_path):
         return False, 0.0, "فایل موزیک یافت نشد."
 
@@ -254,7 +253,7 @@ def cut_audio_segment(
     ]
     try:
         subprocess.run(
-            cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60
+            cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60
         )
         if not os.path.exists(output_audio_path) or os.path.getsize(output_audio_path) == 0:
             return False, 0.0, "برش موزیک خروجی تولید نکرد."
@@ -272,7 +271,6 @@ def _extract_raw_rms(
     af_filter: str | None = None,
     sample_rate: int = 8000,
 ) -> list[float]:
-    """استخراج RMS خام بدون اشباع و بدون Gain مصنوعی از روی فایل صوتی برش‌خورده."""
     with tempfile.NamedTemporaryFile(suffix=".pcm", delete=False) as tf:
         pcm_path = tf.name
 
@@ -282,7 +280,7 @@ def _extract_raw_rms(
     cmd.extend(["-vn", "-f", "s16le", "-ac", "1", "-ar", str(sample_rate), pcm_path])
 
     try:
-        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45)
         with open(pcm_path, "rb") as f:
             raw = f.read()
     except Exception as e:
@@ -315,19 +313,15 @@ def _extract_raw_rms(
 
 def _normalize_dynamic_envelope(
     raw_vals: list[float],
-    attack: float = 0.78,
-    release: float = 0.25,
-    gamma: float = 1.65,
+    attack: float = 0.82,
+    release: float = 0.26,
+    gamma: float = 1.45,
 ) -> list[float]:
-    """
-    نرمال‌سازی هوشمند بر اساس داینامیک واقعی آهنگ:
-    - کف سکوت (صدک ۱۰) را صفر می‌کند و اوج واقعی (صدک ۹۸) را روی ۱ می‌برد.
-    """
     if not raw_vals:
         return []
     sorted_v = sorted(raw_vals)
     n = len(sorted_v)
-    floor = sorted_v[int(n * 0.10)]
+    floor = sorted_v[int(n * 0.08)]
     ceil = sorted_v[min(n - 1, int(n * 0.98))]
     span = max(ceil - floor, 1e-5)
 
@@ -348,7 +342,6 @@ def _normalize_dynamic_envelope(
 def extract_rhythm_and_vocal_envelopes(
     audio_path: str, start_sec: float, duration: float, fps: int
 ) -> tuple[list[float], list[float]]:
-    """استخراج داینامیک واقعی ریتم و وکال برای بخش ریلز کامل."""
     total_frames = max(1, int(duration * fps))
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
         trimmed_wav = tf.name
@@ -363,11 +356,11 @@ def extract_rhythm_and_vocal_envelopes(
             "-c:a", "pcm_s16le",
             trimmed_wav,
         ]
-        subprocess.run(trim_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
-        rhythm_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=45,lowpass=f=200")
+        subprocess.run(trim_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45)
+        rhythm_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=45,lowpass=f=220")
         vocal_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=300,lowpass=f=3000")
-        rhythm_env = _normalize_dynamic_envelope(rhythm_raw, attack=0.80, release=0.22, gamma=1.75)
-        vocal_env = _normalize_dynamic_envelope(vocal_raw, attack=0.85, release=0.28, gamma=1.55)
+        rhythm_env = _normalize_dynamic_envelope(rhythm_raw, attack=0.88, release=0.28, gamma=1.40)
+        vocal_env = _normalize_dynamic_envelope(vocal_raw, attack=0.82, release=0.26, gamma=1.55)
         return rhythm_env, vocal_env
     except Exception:
         return [0.2] * total_frames, [0.2] * total_frames
@@ -386,7 +379,6 @@ def draw_symmetrical_dot_bar_equalizer(
     vocal_amp: float,
     palette: tuple[tuple[int, int, int], tuple[int, int, int]],
 ) -> int:
-    """اکولایزر متقارن خطی-نقطه‌ای حساس به وکال برای ریلز کامل."""
     core_col, glow_col = palette
 
     eq_w = 560
@@ -437,9 +429,11 @@ def draw_symmetrical_dot_bar_equalizer(
             )
             continue
 
-        vocal_weight = 0.85 if abs_u < 0.28 else 0.55
-        rhythm_weight = 1.0 - vocal_weight
-        energy = vocal_amp * vocal_weight + rhythm_amp * rhythm_weight
+        # بالانس ریتم و وکال برای دیده‌شدن واضح ضرب آهنگ همراه با صدای خواننده
+        if abs_u < 0.28:
+            energy = rhythm_amp * 0.55 + vocal_amp * 0.45
+        else:
+            energy = rhythm_amp * 0.50 + vocal_amp * 0.50
 
         half_h = int(max_half_h * profile * (0.04 + energy * 1.15))
         half_h = max(2, min(max_half_h, half_h))
@@ -467,7 +461,6 @@ def make_framed_bottom_watermark(
     font_wm,
     icon_size: int = 14,
 ) -> Image.Image:
-    """عکس کانال + آیدی‌های تلگرام و اینستاگرام بین دو خط افقیِ ظریف محوشونده."""
     temp_img = Image.new("RGBA", (1, 1))
     temp_draw = ImageDraw.Draw(temp_img)
 
@@ -542,7 +535,6 @@ def build_synced_reel(
     end_str: str,
     lyrics_text: str = "",
 ) -> tuple[bool, str]:
-    """ساخت ریلز کامل با کلیپ پس‌زمینه، سایه محو، هدفون، اکولایزر و واترمارک."""
     if not video_path or not os.path.exists(video_path):
         return False, "ابتدا ویدئوی خام بدون واترماک را با دستور .setbg ثبت کنید."
     if not audio_path or not os.path.exists(audio_path):
@@ -556,8 +548,6 @@ def build_synced_reel(
     duration = min(end_sec - start_sec, float(MAX_DURATION))
 
     selected_palette = random.choice(RANDOM_EQ_PALETTES)
-    _log(f"شروع ساخت ریلز {duration:.1f} ثانیه‌ای با اکولایزر حساس به وکال و پالت: {selected_palette}")
-
     rhythm_env, vocal_env = extract_rhythm_and_vocal_envelopes(audio_path, start_sec, duration, FPS)
     bottom_shadow = build_bottom_shadow_overlay(WIDTH, HEIGHT)
     headphone_overlay = build_top_right_headphone_overlay(WIDTH, HEIGHT)
@@ -729,7 +719,7 @@ def build_synced_reel(
         if not file_ready:
             return False, "فایل ویدئویی نهایی ساخته نشد."
 
-        return True, f"ریلز {duration:.0f} ثانیه‌ای با قالب جدید و اکولایزر حساس به وکال آماده شد."
+        return True, f"ریلز {duration:.0f} ثانیه‌ای آماده شد."
 
     except Exception as e:
         for p in (dec_proc, enc_proc):
@@ -742,7 +732,7 @@ def build_synced_reel(
 
 
 # ============================================================
-# بخش ۲: ساخت اکولایزر خالی با پس‌زمینه مشکی مطلق (مخصوص کپ‌کات)
+# بخش ۲: اکولایزر خالی مشکی HD با بالانس ریتم و وکال (مخصوص کپ‌کات)
 # ============================================================
 
 
@@ -755,12 +745,6 @@ def render_hd_black_equalizer_frame(
     width: int = EQ_ONLY_WIDTH,
     height: int = EQ_ONLY_HEIGHT,
 ) -> Image.Image:
-    """
-    رندر فریم اکولایزر واقعی (بدون موج مصنوعی استیکری):
-    - قله وسط مستقیماً با صدای خواننده (vocal_amp) بالا و پایین می‌رود
-    - دو قله جانبی با ترکیب ریتم و هارمونیک حرکت می‌کنند
-    - کناره‌های چپ و راست کاملاً آرام و نقطه‌ای می‌مانند
-    """
     core_col, glow_col = palette
 
     bg = Image.new("RGBA", (width, height), (0, 0, 0, 255))
@@ -808,12 +792,13 @@ def render_hd_black_equalizer_frame(
         side_peak = 0.48 * math.exp(-(((abs_u - 0.44) / 0.115) ** 2))
         profile = center_peak + side_peak
 
+        # بالانس جدید: ریتم (ضرب و بیس) کاملاً به چشم می‌آید و وکال هم زنده است
         if abs_u < 0.26:
-            energy = vocal_amp * 0.85 + rhythm_amp * 0.15
+            energy = rhythm_amp * 0.55 + vocal_amp * 0.45
         else:
-            energy = high_amp * 0.55 + vocal_amp * 0.30 + rhythm_amp * 0.15
+            energy = rhythm_amp * 0.45 + vocal_amp * 0.30 + high_amp * 0.25
 
-        half_h = int(max_half_h * profile * (0.04 + energy * 1.15))
+        half_h = int(max_half_h * profile * (0.04 + energy * 1.18))
         half_h = max(2, min(max_half_h, half_h))
 
         half_w = 2 if abs_u < 0.22 else 1
@@ -821,7 +806,7 @@ def render_hd_black_equalizer_frame(
         y1 = center_y - half_h
         y2 = center_y + half_h
 
-        glow_a = int(min(210, 40 + energy * 170) * min(1.0, profile + 0.15))
+        glow_a = int(min(210, 45 + energy * 165) * min(1.0, profile + 0.15))
         draw_glow.rounded_rectangle(
             (x - half_w - 2, y1 - 2, x + half_w + 2, y2 + 2),
             radius=radius + 2,
@@ -833,7 +818,6 @@ def render_hd_black_equalizer_frame(
             fill=(core_col[0], core_col[1], core_col[2], 252),
         )
 
-    # هاله نرم با مصرف بسیار کم CPU/RAM
     glow_small = glow_layer.resize((width // 4, height // 4), Image.Resampling.BILINEAR)
     glow_blurred = glow_small.resize((width, height), Image.Resampling.BILINEAR)
     out = Image.alpha_composite(bg, glow_blurred)
@@ -848,9 +832,6 @@ def build_black_eq_video(
     end_str: str | None = None,
     use_random_palette: bool = False,
 ) -> tuple[bool, str]:
-    """
-    خروجی اکولایزر واقعی و حساس به وکال با پس‌زمینه مشکی مطلق + صدای تضمینی و همگام.
-    """
     if not audio_path or not os.path.exists(audio_path):
         return False, "فایل موزیک یافت نشد."
 
@@ -910,13 +891,13 @@ def build_black_eq_video(
 
         total_frames = max(1, int(duration * EQ_ONLY_FPS))
 
-        rhythm_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=45,lowpass=f=200")
+        rhythm_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=45,lowpass=f=220")
         vocal_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=300,lowpass=f=3000")
         high_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=2200,lowpass=f=7000")
 
-        rhythm_env = _normalize_dynamic_envelope(rhythm_raw, attack=0.80, release=0.22, gamma=1.75)
-        vocal_env = _normalize_dynamic_envelope(vocal_raw, attack=0.85, release=0.28, gamma=1.55)
-        high_env = _normalize_dynamic_envelope(high_raw, attack=0.75, release=0.25, gamma=1.60)
+        rhythm_env = _normalize_dynamic_envelope(rhythm_raw, attack=0.88, release=0.28, gamma=1.40)
+        vocal_env = _normalize_dynamic_envelope(vocal_raw, attack=0.82, release=0.26, gamma=1.55)
+        high_env = _normalize_dynamic_envelope(high_raw, attack=0.78, release=0.25, gamma=1.50)
 
         enc_cmd = [
             "ffmpeg",
@@ -1015,7 +996,7 @@ def build_black_eq_video(
         if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
             return False, f"فایل خروجی ساخته نشد:\n{enc_err[-400:]}"
 
-        return True, f"اکولایزر واقعی و همگام با صدا ({duration:.0f} ثانیه | {EQ_ONLY_FPS}fps) آماده شد."
+        return True, f"اکولایزر بالانس ریتم+وکال ({duration:.0f} ثانیه | {EQ_ONLY_FPS}fps) آماده شد."
 
     except Exception as e:
         return False, f"خطا در ساخت اکولایزر: {type(e).__name__}: {str(e)[:250]}"
@@ -1034,12 +1015,11 @@ def build_black_eq_video(
 
 
 # ============================================================
-# بخش ۳: ادیت متادیتا، کاور و ساخت دموی ویس برای انتشار در کانال
+# بخش ۳: ادیت متادیتا، کاور و ساخت دموی ویس سالم برای کانال
 # ============================================================
 
 
 def _clean_music_label(text: str) -> str:
-    """حذف تگ‌های تبلیغاتی، آیدی کانال‌های دیگر، لینک‌ها و پسوند فایل از نام آهنگ/خواننده."""
     if not text:
         return ""
     cleaned = text
@@ -1057,7 +1037,6 @@ def _clean_music_label(text: str) -> str:
 
 
 def _probe_audio_info(audio_path: str) -> tuple[float, str, str]:
-    """استخراج مدت زمان، عنوان و نام خواننده از متادیتای فایل صوتی."""
     cmd = [
         "ffprobe",
         "-v",
@@ -1094,7 +1073,6 @@ def _get_active_cover_path() -> str | None:
 
 
 def _prepare_cover_images(cover_path: str | None, workdir: str) -> tuple[str | None, str | None]:
-    """تبدیل کاور به دو نسخه JPEG استاندارد (۸۰۰x۸۰۰ برای MP3 و ۳۲۰x۳۲۰ برای تامبنیل تلگرام)."""
     if not cover_path or not os.path.exists(cover_path):
         return None, None
     try:
@@ -1125,15 +1103,16 @@ def prepare_channel_music_package(
     audio_path: str,
     workdir: str,
     demo_start_str: str | None = None,
+    demo_end_str: str | None = None,
     custom_title: str | None = None,
     custom_artist: str | None = None,
     fallback_title: str = "",
     fallback_artist: str = "",
 ) -> tuple[bool, dict | str]:
     """
-    آماده‌سازی پکیج کامل موزیک برای انتشار در کانال:
-    1. فایل کامل MP3 با متادیتای تمیز و کاور اختصاصی
-    2. دموی ۴۰ ثانیه‌ای ویس (Opus 48k) با Fade In / Out
+    آماده‌سازی پکیج کامل موزیک برای انتشار فوری در کانال:
+    1. فایل کامل MP3 با متادیتای تمیز (Title - @remixiyu) و کاور اختصاصی
+    2. دموی ویس سالم (Opus 48k Mono) با تایم دستی و Fade In / Out بدون قطع‌شدگی
     """
     if not audio_path or not os.path.exists(audio_path):
         return False, "فایل موزیک یافت نشد."
@@ -1153,6 +1132,7 @@ def prepare_channel_music_package(
         else _clean_music_label(probe_artist) or _clean_music_label(fallback_artist) or CHANNEL_USERNAME
     )
 
+    tagged_title = f"{clean_title} - {CHANNEL_USERNAME}"
     safe_filename = re.sub(r"[^\w\s\-\.\u0600-\u06FF]", "", clean_title).strip() or "Remix"
     safe_filename = re.sub(r"\s+", "_", safe_filename)[:45]
     full_mp3_path = os.path.join(workdir, f"{safe_filename}_{CHANNEL_USERNAME}.mp3")
@@ -1161,66 +1141,47 @@ def prepare_channel_music_package(
     cover_path = _get_active_cover_path()
     embed_cover_jpg, ready_thumb = _prepare_cover_images(cover_path, workdir)
 
-    full_cmd = [
-        "ffmpeg",
-        "-y",
-        "-threads",
-        "1",
-        "-i",
-        audio_path,
-    ]
+    # ۱. ساخت فایل کامل MP3
+    full_cmd = ["ffmpeg", "-y", "-threads", "1", "-i", audio_path]
     if embed_cover_jpg:
         full_cmd.extend(["-i", embed_cover_jpg])
 
     full_cmd.extend(["-map_metadata", "-1", "-map", "0:a:0"])
     if embed_cover_jpg:
         full_cmd.extend([
-            "-map",
-            "1:v:0",
-            "-c:v",
-            "copy",
-            "-disposition:v:0",
-            "attached_pic",
-            "-metadata:s:v",
-            "title=Album cover",
-            "-metadata:s:v",
-            "comment=Cover (front)",
+            "-map", "1:v:0",
+            "-c:v", "copy",
+            "-disposition:v:0", "attached_pic",
+            "-metadata:s:v", "title=Album cover",
+            "-metadata:s:v", "comment=Cover (front)",
         ])
     else:
         full_cmd.append("-vn")
 
     full_cmd.extend([
-        "-c:a",
-        "libmp3lame",
-        "-b:a",
-        "320k",
-        "-id3v2_version",
-        "3",
-        "-metadata",
-        f"title={clean_title}",
-        "-metadata",
-        f"artist={clean_artist}",
-        "-metadata",
-        f"album={CHANNEL_USERNAME}",
-        "-metadata",
-        f"comment={CHANNEL_LINK}",
+        "-c:a", "libmp3lame",
+        "-b:a", "320k",
+        "-id3v2_version", "3",
+        "-metadata", f"title={tagged_title}",
+        "-metadata", f"artist={clean_artist}",
+        "-metadata", f"album={CHANNEL_USERNAME}",
+        "-metadata", f"comment={CHANNEL_LINK}",
         full_mp3_path,
     ])
 
     try:
-        subprocess.run(
-            full_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=90
-        )
+        subprocess.run(full_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=90)
     except subprocess.TimeoutExpired:
         return False, "زمان پردازش فایل کامل موزیک بیش از حد طولانی شد."
     except subprocess.CalledProcessError as e:
         err = (e.stderr or b"").decode("utf-8", errors="ignore").strip()
         return False, f"خطا در ادیت فایل کامل موزیک:\n{err[-600:]}"
 
+    # ۲. محاسبه دقیق تایم شروع و مدت دمو
     if demo_start_str:
         demo_start = max(0.0, parse_time_to_seconds(demo_start_str))
-        if demo_start >= total_dur - 3.0:
-            demo_start = 0.0
+        if demo_start >= total_dur - 2.0:
+            return False, f"زمان شروع دمو ({demo_start_str}) از کل مدت آهنگ بیشتر است."
     else:
         if total_dur > DEMO_DURATION + 35.0:
             demo_start = 35.0
@@ -1229,40 +1190,44 @@ def prepare_channel_music_package(
         else:
             demo_start = 0.0
 
-    demo_dur = min(DEMO_DURATION, max(2.0, total_dur - demo_start))
-    fade_in = min(2.0, demo_dur * 0.2)
-    fade_out = min(3.0, demo_dur * 0.25)
+    if demo_end_str:
+        demo_end = parse_time_to_seconds(demo_end_str)
+        if demo_end <= demo_start:
+            return False, "زمان پایان دمو باید بزرگ‌تر از زمان شروع دمو باشد."
+        demo_dur = min(demo_end - demo_start, total_dur - demo_start, float(MAX_DURATION))
+    else:
+        demo_dur = min(DEMO_DURATION, max(2.0, total_dur - demo_start))
+
+    fade_in = min(1.8, demo_dur * 0.15)
+    fade_out = min(2.5, demo_dur * 0.20)
     fade_out_start = max(0.0, demo_dur - fade_out)
+
+    # asetpts=PTS-STARTPTS تایم‌استمپ برش را به صفر برمی‌گرداند تا afade هرگز صدا را قطع نکند
+    af_chain = (
+        f"asetpts=PTS-STARTPTS,"
+        f"afade=t=in:st=0:d={fade_in:.2f},"
+        f"afade=t=out:st={fade_out_start:.2f}:d={fade_out:.2f}"
+    )
 
     demo_cmd = [
         "ffmpeg",
         "-y",
-        "-threads",
-        "1",
-        "-i",
-        audio_path,
-        "-ss",
-        f"{demo_start:.2f}",
-        "-t",
-        f"{demo_dur:.2f}",
+        "-threads", "1",
+        "-i", audio_path,
+        "-ss", f"{demo_start:.2f}",
+        "-t", f"{demo_dur:.2f}",
         "-vn",
-        "-af",
-        f"afade=t=in:st=0:d={fade_in:.2f},afade=t=out:st={fade_out_start:.2f}:d={fade_out:.2f}",
-        "-c:a",
-        "libopus",
-        "-b:a",
-        "48k",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
+        "-af", af_chain,
+        "-c:a", "libopus",
+        "-b:a", "48k",
+        "-ar", "48000",
+        "-ac", "1",
+        "-f", "ogg",
         demo_ogg_path,
     ]
 
     try:
-        subprocess.run(
-            demo_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60
-        )
+        subprocess.run(demo_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
     except subprocess.TimeoutExpired:
         return False, "زمان ساخت دموی ویس بیش از حد طولانی شد."
     except subprocess.CalledProcessError as e:
@@ -1274,8 +1239,10 @@ def prepare_channel_music_package(
         "demo_path": demo_ogg_path,
         "thumb_path": ready_thumb,
         "title": clean_title,
+        "tagged_title": tagged_title,
         "artist": clean_artist,
         "duration": int(round(total_dur)),
         "demo_duration": int(round(demo_dur)),
         "demo_start": int(round(demo_start)),
+        "demo_start_mmss": format_seconds_mmss(demo_start),
     }
