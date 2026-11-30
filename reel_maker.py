@@ -1,6 +1,8 @@
+import json
 import math
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -9,6 +11,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 TG_TEXT = "t.me/remixiyu"
 IG_TEXT = "remixiyu"
+CHANNEL_USERNAME = "@remixiyu"
+CHANNEL_LINK = "https://t.me/remixiyu"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TG_LOGO_PATH = os.path.join(BASE_DIR, "tg_logo.png")
@@ -17,16 +21,17 @@ CHANNEL_LOGO_PATH = os.path.join(BASE_DIR, "channel_logo.png")
 COVER_FALLBACK_PATH = os.path.join(BASE_DIR, "cover.png")
 
 MAX_DURATION = 60
+DEMO_DURATION = 40.0
 WIDTH = 720
 HEIGHT = 1280
 FPS = 20
 
-# تنظیمات خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (برای کپ‌کات)
+# تنظیمات خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (مخصوص کپ‌کات)
 EQ_ONLY_WIDTH = 1080
 EQ_ONLY_HEIGHT = 280
 EQ_ONLY_FPS = 30
 
-# تنظیمات ظاهری قالب
+# تنظیمات ظاهری قالب ریلز
 WM_TEXT_ALPHA = 180
 WM_ICON_OPACITY = 0.94
 CHANNEL_AVATAR_SIZE = 34
@@ -34,7 +39,7 @@ CHANNEL_AVATAR_OPACITY = 0.96
 
 # پالت‌های رندومِ ملایم و شیک برای اکولایزر (رنگ اصلی میله‌ها، رنگ هاله نوری)
 RANDOM_EQ_PALETTES = [
-    ((255, 248, 238), (255, 195, 130)),  # سفید گرم + هاله طلایی/کهربایی (مشابه طرح مرجع)
+    ((255, 248, 238), (255, 195, 130)),  # سفید گرم + هاله طلایی/کهربایی
     ((242, 252, 255), (110, 220, 255)),  # سفید یخی + هاله آبی آسمانی
     ((255, 242, 248), (240, 145, 190)),  # سفید صدفی + هاله صورتی ملایم
     ((245, 242, 255), (175, 140, 255)),  # سفید مهتابی + هاله یاسی نرم
@@ -156,10 +161,7 @@ def build_bottom_shadow_overlay(width: int = WIDTH, height: int = HEIGHT) -> Ima
 
 
 def build_top_right_headphone_overlay(width: int = WIDTH, height: int = HEIGHT) -> Image.Image:
-    """
-    آیکون مینیمال هدفون در گوشه بالا-راست همراه با دو خط عمودیِ محوشونده
-    (الهام‌گرفته از طرح مرجع).
-    """
+    """آیکون مینیمال هدفون در گوشه بالا-راست همراه با دو خط عمودیِ محوشونده."""
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
@@ -168,13 +170,10 @@ def build_top_right_headphone_overlay(width: int = WIDTH, height: int = HEIGHT) 
     r = 16
     icon_col = (240, 240, 245, 200)
 
-    # کمان بالایی هدفون
     draw.arc((cx - r, cy - r, cx + r, cy + r), start=180, end=360, fill=icon_col, width=3)
-    # گوشی چپ و راست هدفون
     draw.rounded_rectangle((cx - r - 3, cy - 1, cx - r + 4, cy + 12), radius=3, fill=icon_col)
     draw.rounded_rectangle((cx + r - 4, cy - 1, cx + r + 3, cy + 12), radius=3, fill=icon_col)
 
-    # دو خط عمودیِ ظریف و محوشونده زیر هدفون
     line_top = cy + 26
     line_len = 135
     x1 = cx - 4
@@ -193,9 +192,11 @@ def build_top_right_headphone_overlay(width: int = WIDTH, height: int = HEIGHT) 
 def parse_time_to_seconds(t_str: str) -> float:
     cleaned = t_str.strip()
     parts = [float(x.strip()) for x in cleaned.split(":")]
+    if len(parts) == 3:
+        return parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
     if len(parts) == 2:
         return parts[0] * 60.0 + parts[1]
-    elif len(parts) == 1:
+    if len(parts) == 1:
         return parts[0]
     raise ValueError("فرمت زمان نامعتبر است. مثال درست: 00:35")
 
@@ -414,8 +415,8 @@ def draw_symmetrical_dot_bar_equalizer(
     palette: tuple[tuple[int, int, int], tuple[int, int, int]],
 ) -> int:
     """
-    اکولایزر متقارنِ خطی-نقطه‌ای (مشابه طرح مرجع) با حساسیت بالا روی وکال:
-    - در مرکز: میله‌های عمودیِ درخشانِ متقارن با ۳ قله (قله اصلی در وسط، دو قله کوچک‌تر در طرفین)
+    اکولایزر متقارنِ خطی-نقطه‌ای با حساسیت بالا روی وکال:
+    - در مرکز: میله‌های عمودیِ درخشانِ متقارن با ۳ قله
     - در دو طرف: تبدیل نرم میله‌ها به نقطه‌های ریز و خط‌های افقیِ محوشونده
     """
     core_col, glow_col = palette
@@ -499,10 +500,7 @@ def make_framed_bottom_watermark(
     font_wm,
     icon_size: int = 14,
 ) -> Image.Image:
-    """
-    عکس کانال + آیدی‌های تلگرام و اینستاگرام را به‌صورت شیک و جمع‌وجور می‌سازد
-    و در دو طرف آن دو خط افقیِ ظریفِ محوشونده (مشابه طرح مرجع) قرار می‌دهد.
-    """
+    """عکس کانال + آیدی‌های تلگرام و اینستاگرام بین دو خط افقیِ ظریف محوشونده."""
     temp_img = Image.new("RGBA", (1, 1))
     temp_draw = ImageDraw.Draw(temp_img)
 
@@ -577,11 +575,7 @@ def build_synced_reel(
     end_str: str,
     lyrics_text: str = "",
 ) -> tuple[bool, str]:
-    """
-    کلیپ پس‌زمینه را هم‌اندازه تایم موزیک کات می‌زند، صدای اصلی کلیپ را قطع می‌کند،
-    قالب الهام‌گرفته از طرح هدفون + اکولایزر متقارنِ خطی-نقطه‌ایِ حساس به وکال +
-    سایه محو پایین + واترمارک بین دو خط افقی را اعمال می‌کند.
-    """
+    """ساخت ریلز کامل با کلیپ پس‌زمینه، سایه محو، هدفون، اکولایزر و واترمارک."""
     if not video_path or not os.path.exists(video_path):
         return False, "ابتدا ویدئوی خام بدون واترماک را با دستور .setbg ثبت کنید."
     if not audio_path or not os.path.exists(audio_path):
@@ -796,7 +790,7 @@ def build_synced_reel(
 
 
 # ============================================================
-# بخش جدید: ساخت اکولایزر خالی با پس‌زمینه مشکی مطلق برای کپ‌کات
+# بخش ۲: ساخت اکولایزر خالی با پس‌زمینه مشکی مطلق (مخصوص کپ‌کات)
 # ============================================================
 
 
@@ -827,7 +821,6 @@ def render_hd_black_equalizer_frame(
     pad_x = 46
     wing_len = 96
 
-    # خطوط افقی بسیار ظریف و محوشونده در منتهاالیه چپ و راست
     for dx in range(wing_len):
         t = dx / max(1, wing_len - 1)
         alpha = int(135 * (t ** 1.45))
@@ -837,23 +830,21 @@ def render_hd_black_equalizer_frame(
         draw_main.line([(lx, center_y), (lx, center_y + 1)], fill=col)
         draw_main.line([(rx, center_y), (rx, center_y + 1)], fill=col)
 
-    # محدوده میله‌ها و نقطه‌های متقارن
     inner_start = pad_x + wing_len + 14
     inner_end = width - pad_x - wing_len - 14
     inner_w = inner_end - inner_start
-    bar_count = 57  # عدد فرد برای تقارن دقیق حول میله وسط
+    bar_count = 57
     step_x = inner_w / max(1, bar_count - 1)
 
     max_half_h = int(height * 0.39)
     phase = f_idx * 0.20
 
     for i in range(bar_count):
-        # u از -1.0 (چپ) تا +1.0 (راست)؛ 0.0 دقیقاً مرکز
         u = (i / max(1, bar_count - 1)) * 2.0 - 1.0
         abs_u = abs(u)
         x = int(round(inner_start + i * step_x))
 
-        # کناره‌های بیرونی: نقطه‌های ریزِ کاملاً ثابت و محوشونده (عملاً بدون حرکت)
+        # کناره‌های بیرونی: نقطه‌های ریزِ کاملاً ثابت و محوشونده
         if abs_u > 0.65:
             fade = max(0.20, 1.0 - (abs_u - 0.65) / 0.37)
             dot_alpha = int(205 * fade)
@@ -868,17 +859,14 @@ def render_hd_black_equalizer_frame(
         side_peak = 0.48 * math.exp(-(((abs_u - 0.44) / 0.115) ** 2))
         profile = center_peak + side_peak
 
-        # حساسیت بسیار بالا به وکال در قله وسط و ترکیب وکال/ریتم در قله‌های جانبی
         vocal_weight = 0.86 if abs_u < 0.28 else 0.66
         rhythm_weight = 1.0 - vocal_weight
         energy = vocal_amp * vocal_weight + rhythm_amp * rhythm_weight
 
-        # موج زنده و روان
         ripple = 0.74 + 0.26 * abs(math.sin(phase - abs_u * 8.2))
         half_h = int(max_half_h * profile * (0.12 + energy * 1.08) * ripple)
         half_h = max(2, min(max_half_h, half_h))
 
-        # ضخامت میله‌ها (کمی پررنگ‌تر در مرکز، ظریف‌تر در کناره‌ها)
         if abs_u < 0.22:
             half_w = 2
             radius = 2
@@ -889,15 +877,12 @@ def render_hd_black_equalizer_frame(
         y1 = center_y - half_h
         y2 = center_y + half_h
 
-        # هاله نوری نرم پشت میله‌های فعال
         glow_a = int(min(200, 75 + energy * 125) * min(1.0, profile + 0.15))
         draw_glow.rounded_rectangle(
             (x - half_w - 2, y1 - 2, x + half_w + 2, y2 + 2),
             radius=radius + 2,
             fill=(glow_col[0], glow_col[1], glow_col[2], glow_a),
         )
-
-        # میله اصلی با سرِ کاملاً گرد و تیز
         draw_main.rounded_rectangle(
             (x - half_w, y1, x + half_w, y2),
             radius=radius,
@@ -920,7 +905,6 @@ def build_black_eq_video(
     """
     خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (#000000) فقط روی موزیک انتخاب‌شده،
     مناسب برای استفاده مستقیم روی کپ‌کات با حالت Splice -> Lighten.
-    اگر start_str و end_str ارسال نشود، از ابتدای موزیک تا انتها (حداکثر ۶۰ ثانیه) خروجی می‌گیرد.
     """
     if not audio_path or not os.path.exists(audio_path):
         return False, "فایل موزیک یافت نشد."
@@ -941,7 +925,6 @@ def build_black_eq_video(
         start_sec = 0.0
         duration = min(_get_audio_duration(audio_path), float(MAX_DURATION))
 
-    # پیش‌فرض: سفید خالص با هاله سفید-گرم بسیار ملایم (مشابه طرح مرجع)
     if use_random_palette:
         selected_palette = random.choice(RANDOM_EQ_PALETTES)
     else:
@@ -1073,3 +1056,257 @@ def build_black_eq_video(
         if enc_proc.poll() is None:
             enc_proc.kill()
         return False, f"خطا در ساخت اکولایزر: {str(e)[:300]}"
+
+
+# ============================================================
+# بخش ۳: ادیت متادیتا، کاور و ساخت دموی ویس برای انتشار در کانال
+# ============================================================
+
+
+def _clean_music_label(text: str) -> str:
+    """حذف تگ‌های تبلیغاتی، آیدی کانال‌های دیگر، لینک‌ها و پسوند فایل از نام آهنگ/خواننده."""
+    if not text:
+        return ""
+    cleaned = text
+    cleaned = re.sub(r"\.(mp3|m4a|wav|ogg|flac|aac)$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"https?://\S+|t\.me/\S+|www\.\S+|@\w+", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"[\[\(][^\]\)]*(?:\.ir|\.com|\.net|music|remix|320|128|channel|tg)[^\]\)]*[\]\)]",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = cleaned.replace("_", " ").replace("|", " ")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" -–—•·")
+    return cleaned
+
+
+def _probe_audio_info(audio_path: str) -> tuple[float, str, str]:
+    """استخراج مدت زمان، عنوان و نام خواننده از متادیتای فایل صوتی."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration:format_tags=title,artist",
+        "-of",
+        "json",
+        audio_path,
+    ]
+    duration = 0.0
+    title = ""
+    artist = ""
+    try:
+        raw = subprocess.check_output(cmd, stderr=subprocess.PIPE, timeout=15)
+        data = json.loads(raw.decode("utf-8", errors="ignore"))
+        fmt = data.get("format", {})
+        duration = float(fmt.get("duration") or 0.0)
+        tags = fmt.get("tags") or {}
+        lower_tags = {str(k).lower(): str(v) for k, v in tags.items()}
+        title = lower_tags.get("title", "")
+        artist = lower_tags.get("artist", "")
+    except Exception:
+        pass
+    return duration, title, artist
+
+
+def _get_active_cover_path() -> str | None:
+    if os.path.exists(COVER_FALLBACK_PATH) and os.path.getsize(COVER_FALLBACK_PATH) > 0:
+        return COVER_FALLBACK_PATH
+    if os.path.exists(CHANNEL_LOGO_PATH) and os.path.getsize(CHANNEL_LOGO_PATH) > 0:
+        return CHANNEL_LOGO_PATH
+    return None
+
+
+def _prepare_cover_images(cover_path: str | None, workdir: str) -> tuple[str | None, str | None]:
+    """
+    کاور را به دو نسخه استاندارد RGB JPEG تبدیل می‌کند:
+    1) نسخه باکیفیت (800x800) برای درج بدون خطا داخل فایل MP3
+    2) نسخه تامبنیل (320x320) برای نمایش تضمینی کاور در پلیر تلگرام
+    """
+    if not cover_path or not os.path.exists(cover_path):
+        return None, None
+    try:
+        img = Image.open(cover_path).convert("RGB")
+        w, h = img.size
+        side = min(w, h)
+        left = (w - side) // 2
+        top = (h - side) // 2
+        square = img.crop((left, top, left + side, top + side))
+
+        embed_path = os.path.join(workdir, "cover_embed.jpg")
+        thumb_path = os.path.join(workdir, "cover_thumb.jpg")
+
+        embed_size = min(800, side)
+        square.resize((embed_size, embed_size), Image.Resampling.LANCZOS).save(
+            embed_path, format="JPEG", quality=92
+        )
+        square.resize((320, 320), Image.Resampling.LANCZOS).save(
+            thumb_path, format="JPEG", quality=88
+        )
+        return embed_path, thumb_path
+    except Exception as e:
+        _log(f"خطا در آماده‌سازی کاور موزیک: {e}")
+        return None, None
+
+
+def prepare_channel_music_package(
+    audio_path: str,
+    workdir: str,
+    demo_start_str: str | None = None,
+    custom_title: str | None = None,
+    custom_artist: str | None = None,
+    fallback_title: str = "",
+    fallback_artist: str = "",
+) -> tuple[bool, dict | str]:
+    """
+    موزیک خام را برای انتشار در کانال آماده می‌کند:
+    1. پاک‌سازی متادیتا و درج تگ‌های ID3 کانال (title, artist, album, comment) + کاور ثابت
+    2. ساخت دموی ۴۰ ثانیه‌ای ویس (Opus 48k) با فید ورودی و خروجی نرم
+    """
+    if not audio_path or not os.path.exists(audio_path):
+        return False, "فایل موزیک یافت نشد."
+
+    total_dur, probe_title, probe_artist = _probe_audio_info(audio_path)
+    if total_dur <= 0:
+        total_dur = _get_audio_duration(audio_path)
+
+    clean_title = (
+        custom_title.strip()
+        if custom_title and custom_title.strip()
+        else _clean_music_label(probe_title) or _clean_music_label(fallback_title) or "Remix"
+    )
+    clean_artist = (
+        custom_artist.strip()
+        if custom_artist and custom_artist.strip()
+        else _clean_music_label(probe_artist) or _clean_music_label(fallback_artist) or CHANNEL_USERNAME
+    )
+
+    safe_filename = re.sub(r"[^\w\s\-\.\u0600-\u06FF]", "", clean_title).strip() or "Remix"
+    safe_filename = re.sub(r"\s+", "_", safe_filename)[:45]
+    full_mp3_path = os.path.join(workdir, f"{safe_filename}_{CHANNEL_USERNAME}.mp3")
+    demo_ogg_path = os.path.join(workdir, "demo_voice.ogg")
+
+    cover_path = _get_active_cover_path()
+    embed_cover_jpg, ready_thumb = _prepare_cover_images(cover_path, workdir)
+
+    # ۱. ساخت فایل کامل MP3 با متادیتا و کاور اختصاصی کانال
+    full_cmd = [
+        "ffmpeg",
+        "-y",
+        "-threads",
+        "1",
+        "-i",
+        audio_path,
+    ]
+    if embed_cover_jpg:
+        full_cmd.extend(["-i", embed_cover_jpg])
+
+    full_cmd.extend(["-map_metadata", "-1", "-map", "0:a:0"])
+    if embed_cover_jpg:
+        full_cmd.extend([
+            "-map",
+            "1:v:0",
+            "-c:v",
+            "copy",
+            "-disposition:v:0",
+            "attached_pic",
+            "-metadata:s:v",
+            "title=Album cover",
+            "-metadata:s:v",
+            "comment=Cover (front)",
+        ])
+    else:
+        full_cmd.append("-vn")
+
+    full_cmd.extend([
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "320k",
+        "-id3v2_version",
+        "3",
+        "-metadata",
+        f"title={clean_title}",
+        "-metadata",
+        f"artist={clean_artist}",
+        "-metadata",
+        f"album={CHANNEL_USERNAME}",
+        "-metadata",
+        f"comment={CHANNEL_LINK}",
+        full_mp3_path,
+    ])
+
+    try:
+        subprocess.run(
+            full_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90
+        )
+    except subprocess.TimeoutExpired:
+        return False, "زمان پردازش فایل کامل موزیک بیش از حد طولانی شد."
+    except subprocess.CalledProcessError as e:
+        err = (e.stderr or b"").decode("utf-8", errors="ignore").strip()
+        return False, f"خطا در ادیت فایل کامل موزیک:\n{err[-600:]}"
+
+    # ۲. ساخت دموی ۴۰ ثانیه‌ای ویس (Opus 48k) با Fade In / Out
+    if demo_start_str:
+        demo_start = max(0.0, parse_time_to_seconds(demo_start_str))
+        if demo_start >= total_dur - 3.0:
+            demo_start = 0.0
+    else:
+        if total_dur > DEMO_DURATION + 35.0:
+            demo_start = 35.0
+        elif total_dur > DEMO_DURATION + 10.0:
+            demo_start = max(0.0, (total_dur - DEMO_DURATION) * 0.35)
+        else:
+            demo_start = 0.0
+
+    demo_dur = min(DEMO_DURATION, max(2.0, total_dur - demo_start))
+    fade_in = min(2.0, demo_dur * 0.2)
+    fade_out = min(3.0, demo_dur * 0.25)
+    fade_out_start = max(0.0, demo_dur - fade_out)
+
+    demo_cmd = [
+        "ffmpeg",
+        "-y",
+        "-threads",
+        "1",
+        "-ss",
+        f"{demo_start:.2f}",
+        "-t",
+        f"{demo_dur:.2f}",
+        "-i",
+        audio_path,
+        "-vn",
+        "-af",
+        f"afade=t=in:st=0:d={fade_in:.2f},afade=t=out:st={fade_out_start:.2f}:d={fade_out:.2f}",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "48k",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        demo_ogg_path,
+    ]
+
+    try:
+        subprocess.run(
+            demo_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60
+        )
+    except subprocess.TimeoutExpired:
+        return False, "زمان ساخت دموی ویس بیش از حد طولانی شد."
+    except subprocess.CalledProcessError as e:
+        err = (e.stderr or b"").decode("utf-8", errors="ignore").strip()
+        return False, f"خطا در ساخت دموی ویس:\n{err[-600:]}"
+
+    return True, {
+        "full_path": full_mp3_path,
+        "demo_path": demo_ogg_path,
+        "thumb_path": ready_thumb,
+        "title": clean_title,
+        "artist": clean_artist,
+        "duration": int(round(total_dur)),
+        "demo_duration": int(round(demo_dur)),
+        "demo_start": int(round(demo_start)),
+    }
