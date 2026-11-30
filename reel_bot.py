@@ -4,7 +4,7 @@ import sys
 import tempfile
 from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError
-from reel_maker import build_synced_reel, cut_audio_segment
+from reel_maker import build_black_eq_video, build_synced_reel, cut_audio_segment
 
 raw_api_id = os.environ.get("TG_API_ID") or os.environ.get("API_ID") or "0"
 API_ID = int(str(raw_api_id).strip() or "0")
@@ -50,8 +50,12 @@ async def handle_start(event):
         "روی موزیک ریپلای کنید: `.cut 00:00 01:00`\n\n"
         "2️⃣ **ثبت بک‌گراند ریلز (ویدئو یا عکس خام):**\n"
         "روی ویدئو/عکس ریپلای کنید: `.setbg`\n\n"
-        "3️⃣ **ساخت ریلز با اکولایزر:**\n"
-        "روی موزیک ریپلای کنید: `.reel 00:00 01:00`"
+        "3️⃣ **ساخت ریلز کامل با اکولایزر:**\n"
+        "روی موزیک ریپلای کنید: `.reel 00:00 01:00`\n\n"
+        "4️⃣ **ساخت اکولایزر خالی با پس‌زمینه مشکی HD (مخصوص کپ‌کات):**\n"
+        "• روی کل موزیک (یا موزیک برش‌خورده): `.eq`\n"
+        "• روی بازه مشخص: `.eq 00:30 01:30`\n"
+        "• با رنگ تصادفی: `.eq 00:30 01:30 color`"
     )
 
 
@@ -162,6 +166,75 @@ async def handle_reel(event):
             return
 
         await event.respond(file=out_video, message=f"✅ {info_msg}")
+        await status.delete()
+
+
+@client.on(events.NewMessage(pattern=r"^\.eq(?:\s+([\s\S]+))?$", func=lambda e: bool(e.text)))
+async def handle_eq(event):
+    reply = await event.get_reply_message()
+    if not _is_audio_or_voice(reply):
+        await event.reply(
+            "❌ روی یک فایل موزیک ریپلای کنید و یکی از دستورهای زیر را بفرستید:\n"
+            "• `.eq` (کل موزیک تا ۶۰ ثانیه)\n"
+            "• `.eq 00:30 01:30` (بازه مشخص)"
+        )
+        return
+
+    raw_arg = (event.pattern_match.group(1) or "").strip()
+    tokens = raw_arg.split()
+
+    # اگر کاربر کلمه color یا random را کنار دستور نوشت، پالت رندوم فعال می‌شود
+    use_random_palette = False
+    time_tokens = []
+    for tok in tokens:
+        if tok.lower() in ("color", "random", "رنگ", "رنگی"):
+            use_random_palette = True
+        else:
+            time_tokens.append(tok)
+
+    start_str = time_tokens[0] if len(time_tokens) >= 1 else None
+    end_str = time_tokens[1] if len(time_tokens) >= 2 else None
+
+    status = await event.reply("🎛 در حال ساخت اکولایزر مشکی HD (30fps)...")
+    _log(f"درخواست اکولایزر مشکی دریافت شد: start={start_str}, end={end_str}, color={use_random_palette}")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        src_audio = os.path.join(tmpdir, "eq_audio")
+        out_video = os.path.join(tmpdir, "eq_black_hd.mp4")
+
+        downloaded = await reply.download_media(file=src_audio)
+        if not downloaded or not os.path.exists(downloaded):
+            await status.edit("❌ دانلود موزیک ناموفق بود.")
+            return
+
+        loop = asyncio.get_running_loop()
+        try:
+            ok, info_msg = await loop.run_in_executor(
+                None,
+                lambda: build_black_eq_video(
+                    audio_path=downloaded,
+                    output_path=out_video,
+                    start_str=start_str,
+                    end_str=end_str,
+                    use_random_palette=use_random_palette,
+                ),
+            )
+        except ValueError as ve:
+            await status.edit(f"❌ {ve}")
+            return
+        except Exception as e:
+            await status.edit(f"❌ خطا در پردازش اکولایزر: {str(e)[:250]}")
+            return
+
+        if not ok:
+            await status.edit(f"❌ {info_msg}")
+            return
+
+        await event.respond(
+            file=out_video,
+            supports_streaming=True,
+            message=f"✅ {info_msg}\n💡 در کپ‌کات: `Add overlay` ← `Splice` ← `Lighten`",
+        )
         await status.delete()
 
 
