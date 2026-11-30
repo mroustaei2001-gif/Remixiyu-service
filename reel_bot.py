@@ -34,6 +34,11 @@ BG_VIDEO_PATH = os.path.join(BASE_DIR, "bg.mp4")
 
 client = TelegramClient(SESSION_PATH, API_ID, API_HASH)
 
+# حافظه موقت برای اتصال دمو و موزیک اصلی ساخته‌شده در .preview
+# کلید: (chat_id, msg_id) -> مقدار: (demo_msg_id, full_msg_id)
+PREVIEW_PAIR_CACHE: dict[tuple[int, int], tuple[int, int]] = {}
+LAST_PREVIEW_BY_CHAT: dict[int, tuple[int, int]] = {}
+
 
 def _log(msg: str):
     print(f"[REEL_BOT] {msg}", file=sys.stderr, flush=True)
@@ -92,11 +97,10 @@ def _extract_tg_audio_meta(msg) -> tuple[str, str]:
 def _parse_post_args(raw_text: str) -> tuple[str | None, str | None, str | None, str | None, str]:
     """
     پشتیبانی از تمام حالت‌های تنظیم دستی تایم دمو:
-    • .post
-    • .post 00:40
-    • .post 00:40 01:20
-    • .post 00:40 | نام آهنگ | خواننده | متن احساسی
-    • .post 00:40 01:20 | نام آهنگ | خواننده | متن احساسی
+    • .preview 00:40
+    • .preview 00:40 01:20
+    • .preview 00:40 | نام آهنگ | خواننده | متن احساسی
+    • .preview 00:40 01:20 | نام آهنگ | خواننده | متن احساسی
     """
     raw = (raw_text or "").strip()
     if not raw:
@@ -140,7 +144,6 @@ def _build_channel_captions(
     sensory_line = html.escape(custom_caption.strip()) if custom_caption.strip() else "آرامشی که باید شنید 🎧"
     proxy_html = f'<a href="{html.escape(PROXY_LINK)}">proxy</a>' if PROXY_LINK else "proxy"
 
-    # کپشن دمو دقیقاً مطابق قالب کانال
     demo_caption = (
         f"<b>name: {safe_title}\n"
         f"Demo⚠️⏯️</b>\n\n"
@@ -148,7 +151,6 @@ def _build_channel_captions(
         f"🛑<b>O.file👇</b>"
     )
 
-    # کپشن موزیک اصلی دقیقاً مطابق قالب کانال
     full_caption = (
         f"<b>name: {safe_title}\n"
         f"full music ✅⏯️\n"
@@ -170,12 +172,12 @@ async def handle_start(event):
         "2️⃣ **ثبت بک‌گراند ریلز:** `.setbg`\n"
         "3️⃣ **ساخت ریلز کامل:** `.reel 00:00 01:00`\n"
         "4️⃣ **اکولایزر مشکی HD (بالانس ریتم+وکال):** `.eq 00:30 01:30`\n\n"
-        "5️⃣ **ارسال فوری موزیک به کانال (بدون سیکل زمانی):**\n"
+        "5️⃣ **ادیت و ارسال فوری موزیک به کانال:**\n"
         "• ثبت کاور کانال: `.setcover`\n"
-        "• پیش‌نمایش در چت خودتان: `.preview 00:40`\n"
-        "• انتشار فوری در کانال: `.post 00:40` یا `.post 00:40 01:20`\n"
-        "• با نام و کپشن دلخواه:\n"
-        "`.post 00:40 | نام آهنگ | خواننده | متن کوتاه`"
+        "• ساخت پیش‌نمایش با تایم دلخواه:\n"
+        "  `.preview 00:40 01:20` یا `.preview 00:40`\n"
+        "• پس از تایید، روی موزیک ادیت‌شده ریپلای کنید و فقط بنویسید **`.post`** "
+        "(ابتدا دمو و سپس موزیک اصلی خودکار در کانال ارسال می‌شود)."
     )
 
 
@@ -381,21 +383,57 @@ async def handle_eq(event):
 @client.on(events.NewMessage(pattern=r"^\.(post|preview)(?:\s+([\s\S]+))?$", func=lambda e: bool(e.text)))
 async def handle_channel_post(event):
     cmd_name = event.pattern_match.group(1).lower()
+    raw_arg = (event.pattern_match.group(2) or "").strip()
+
     if cmd_name == "post" and not _is_admin(event):
         await event.reply("❌ دسترسی ارسال مستقیم به کانال فقط برای ادمین مجاز است.")
         return
 
     reply = await event.get_reply_message()
+
+    # حالت سریع: اگر .post خالی روی موزیک ادیت‌شده (یا دموی ساخته‌شده در .preview) ریپلای شد
+    # یا حتی بدون ریپلای ارسال شد، همان جفت دمو + موزیک اصلیِ آماده را پشت‌سرهم به کانال می‌فرستد
+    if cmd_name == "post" and not raw_arg:
+        pair = None
+        if reply:
+            pair = PREVIEW_PAIR_CACHE.get((event.chat_id, reply.id))
+        else:
+            pair = LAST_PREVIEW_BY_CHAT.get(event.chat_id)
+
+        if pair:
+            demo_msg_id, full_msg_id = pair
+            status = await event.reply(f"🚀 در حال ارسال دمو و سپس موزیک اصلی به `{TARGET_CHANNEL}`...")
+            try:
+                msgs = await client.get_messages(event.chat_id, ids=[demo_msg_id, full_msg_id])
+                demo_msg, full_msg = msgs[0], msgs[1]
+                if not demo_msg or not full_msg:
+                    await status.edit("❌ پیام‌های پیش‌نمایش پیدا نشدند؛ لطفاً دوباره `.preview` بگیرید.")
+                    return
+
+                # ۱. ارسال اول: دمو (بدون تگ فوروارد)
+                await client.send_message(TARGET_CHANNEL, demo_msg)
+                await asyncio.sleep(2)
+                # ۲. ارسال دوم: موزیک اصلی (بدون تگ فوروارد)
+                await client.send_message(TARGET_CHANNEL, full_msg)
+
+                await status.edit(f"✅ دمو و سپس موزیک اصلی با موفقیت در کانال `{TARGET_CHANNEL}` منتشر شد.")
+                return
+            except Exception as e:
+                await status.edit(
+                    f"❌ خطا در ارسال به کانال: {e}\n"
+                    "مطمئن شوید ربات در کانال ادمین با دسترسی Post Messages است."
+                )
+                return
+
     if not _is_audio_or_voice(reply):
         await event.reply(
             "❌ روی فایل موزیک ریپلای کنید:\n"
-            "• شروع دمو دستی (۴۰ ثانیه): `.post 00:40`\n"
-            "• شروع و پایان دمو دستی: `.post 00:40 01:20`\n"
-            "• کامل: `.post 00:40 | نام آهنگ | خواننده | متن کوتاه`"
+            "• ساخت پیش‌نمایش: `.preview 00:40 01:20` یا `.preview 00:40`\n"
+            "• ارسال به کانال پس از تایید: روی موزیک ادیت‌شده ریپلای کنید و فقط `.post` بفرستید.\n"
+            "• یا ارسال مستقیم: `.post 00:40 | نام آهنگ | خواننده | متن کوتاه`"
         )
         return
 
-    raw_arg = event.pattern_match.group(2) or ""
     demo_start, demo_end, custom_title, custom_artist, custom_caption = _parse_post_args(raw_arg)
     fb_title, fb_artist = _extract_tg_audio_meta(reply)
 
@@ -444,7 +482,7 @@ async def handle_channel_post(event):
 
         try:
             # ۱. ارسال دموی ویس
-            await client.send_file(
+            sent_demo = await client.send_file(
                 target_chat,
                 file=result["demo_path"],
                 caption=demo_caption,
@@ -458,8 +496,11 @@ async def handle_channel_post(event):
                 ],
             )
 
+            # مکث ۲ ثانیه‌ای برای تضمین ترتیب دقیق در تلگرام
+            await asyncio.sleep(2)
+
             # ۲. ارسال فایل کامل MP3 با کاور و فرمت Title - @remixiyu
-            await client.send_file(
+            sent_full = await client.send_file(
                 target_chat,
                 file=result["full_path"],
                 caption=full_caption,
@@ -480,13 +521,17 @@ async def handle_channel_post(event):
             )
             return
 
-        if cmd_name == "post":
+        if cmd_name == "preview":
+            pair = (sent_demo.id, sent_full.id)
+            PREVIEW_PAIR_CACHE[(event.chat_id, sent_demo.id)] = pair
+            PREVIEW_PAIR_CACHE[(event.chat_id, sent_full.id)] = pair
+            LAST_PREVIEW_BY_CHAT[event.chat_id] = pair
+            await status.edit("✅ پیش‌نمایش آماده شد؛ برای انتشار در کانال روی موزیک ریپلای کنید و `.post` بفرستید.")
+        else:
             await status.edit(
                 f"✅ موزیک **{result['title']}** (دمو از `{result['demo_start_mmss']}` به مدت {result['demo_duration']} ثانیه) "
                 f"بلافاصله در کانال `{TARGET_CHANNEL}` منتشر شد."
             )
-        else:
-            await status.delete()
 
 
 async def start_bot_with_flood_retry():
