@@ -242,12 +242,12 @@ def cut_audio_segment(
         "-y",
         "-threads",
         "1",
+        "-i",
+        audio_path,
         "-ss",
         str(start_sec),
         "-t",
         str(duration),
-        "-i",
-        audio_path,
         "-vn",
         "-c:a",
         "libmp3lame",
@@ -269,59 +269,34 @@ def cut_audio_segment(
         return False, 0.0, f"خطا در برش موزیک:\n{err_txt[-800:]}"
 
 
-def _extract_pcm_envelope(
+def _extract_raw_rms(
     audio_path: str,
-    start_sec: float,
-    duration: float,
     total_frames: int,
     af_filter: str | None = None,
-    gain: float = 5.0,
     sample_rate: int = 8000,
 ) -> list[float]:
-    """انرژی هر فریم از سیگنال صوتی را برای باند فرکانسی مشخص استخراج می‌کند."""
+    """استخراج RMS خام بدون اشباع و بدون Gain مصنوعی از روی فایل صوتی برش‌خورده."""
     with tempfile.NamedTemporaryFile(suffix=".pcm", delete=False) as tf:
         pcm_path = tf.name
 
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-threads",
-        "1",
-        "-ss",
-        str(start_sec),
-        "-t",
-        str(duration),
-        "-i",
-        audio_path,
-    ]
+    cmd = ["ffmpeg", "-y", "-threads", "1", "-i", audio_path]
     if af_filter:
         cmd.extend(["-af", af_filter])
-    cmd.extend(
-        [
-            "-f",
-            "s16le",
-            "-ac",
-            "1",
-            "-ar",
-            str(sample_rate),
-            pcm_path,
-        ]
-    )
+    cmd.extend(["-vn", "-f", "s16le", "-ac", "1", "-ar", str(sample_rate), pcm_path])
 
     try:
-        subprocess.run(
-            cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45
-        )
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
         with open(pcm_path, "rb") as f:
             raw = f.read()
-    except Exception:
-        return [0.22] * total_frames
+    except Exception as e:
+        _log(f"خطا در استخراج PCM: {e}")
+        return [0.0] * total_frames
     finally:
         if os.path.exists(pcm_path):
             os.remove(pcm_path)
 
     if not raw:
-        return [0.22] * total_frames
+        return [0.0] * total_frames
 
     count = len(raw) // 2
     samples = struct.unpack(f"<{count}h", raw[: count * 2])
@@ -331,80 +306,75 @@ def _extract_pcm_envelope(
     for i in range(total_frames):
         chunk = samples[i * samples_per_frame : (i + 1) * samples_per_frame]
         if not chunk:
-            out.append(0.04)
+            out.append(0.0)
             continue
         rms = math.sqrt(sum(s * s for s in chunk) / len(chunk)) / 32768.0
-        val = min(1.0, (rms * gain) ** 0.78)
-        out.append(max(0.03, val))
+        out.append(rms)
+    return out
+
+
+def _normalize_dynamic_envelope(
+    raw_vals: list[float],
+    attack: float = 0.78,
+    release: float = 0.25,
+    gamma: float = 1.65,
+) -> list[float]:
+    """
+    نرمال‌سازی هوشمند بر اساس داینامیک واقعی آهنگ:
+    - کف سکوت (صدک ۱۰) را صفر می‌کند و اوج واقعی (صدک ۹۸) را روی ۱ می‌برد.
+    - با منحنی gamma، تفاوت سکوت و شروع وکال کاملاً واضح می‌شود.
+    """
+    if not raw_vals:
+        return []
+    sorted_v = sorted(raw_vals)
+    n = len(sorted_v)
+    floor = sorted_v[int(n * 0.10)]
+    ceil = sorted_v[min(n - 1, int(n * 0.98))]
+    span = max(ceil - floor, 1e-5)
+
+    out: list[float] = []
+    prev = 0.0
+    for v in raw_vals:
+        norm = max(0.0, min(1.0, (v - floor) / span))
+        shaped = norm ** gamma
+        if shaped > prev:
+            cur = prev + attack * (shaped - prev)
+        else:
+            cur = prev + release * (shaped - prev)
+        out.append(cur)
+        prev = cur
     return out
 
 
 def extract_rhythm_and_vocal_envelopes(
     audio_path: str, start_sec: float, duration: float, fps: int
 ) -> tuple[list[float], list[float]]:
-    """
-    تشخیص مجزای ریتم و وکال با حساسیت بالا روی وکال (صدای خواننده و کلمات تاکیدی):
-    - باند وکال دقیقاً روی محدوده صدای انسان (320Hz تا 3400Hz) با گین بالا و واکنش سریع.
-    """
+    """استخراج داینامیک واقعی ریتم و وکال برای بخش ریلز کامل."""
     total_frames = max(1, int(duration * fps))
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+        trimmed_wav = tf.name
 
-    rhythm_raw = _extract_pcm_envelope(
-        audio_path,
-        start_sec,
-        duration,
-        total_frames,
-        af_filter="lowpass=f=220:p=1,highpass=f=45:p=1",
-        gain=5.0,
-        sample_rate=8000,
-    )
-
-    vocal_raw = _extract_pcm_envelope(
-        audio_path,
-        start_sec,
-        duration,
-        total_frames,
-        af_filter="highpass=f=320:p=2,lowpass=f=3400:p=2",
-        gain=7.8,
-        sample_rate=8000,
-    )
-
-    rhythm_avg = sum(rhythm_raw) / max(1, len(rhythm_raw))
-    vocal_avg = sum(vocal_raw) / max(1, len(vocal_raw))
-
-    rhythm_env: list[float] = []
-    vocal_env: list[float] = []
-
-    prev_r_raw = rhythm_raw[0] if rhythm_raw else 0.2
-    prev_v_raw = vocal_raw[0] if vocal_raw else 0.2
-    prev_r_out = 0.18
-    prev_v_out = 0.15
-
-    for r_cur, v_cur in zip(rhythm_raw, vocal_raw):
-        r_hit = max(0.0, r_cur - prev_r_raw) * 1.8
-        if r_cur > rhythm_avg * 1.2:
-            r_hit += (r_cur - rhythm_avg * 1.2) * 0.7
-        r_target = min(1.0, r_cur * 0.85 + r_hit)
-        r_out = max(0.05, r_target * 0.80 + prev_r_out * 0.20)
-
-        v_onset = max(0.0, v_cur - prev_v_raw) * 2.6
-        v_boost = 0.0
-        if v_cur > vocal_avg * 1.05:
-            v_boost = (v_cur - vocal_avg * 1.05) * 1.25
-        v_target = min(1.0, v_cur * 0.95 + v_onset + v_boost)
-
-        if v_target > prev_v_out:
-            v_out = v_target * 0.92 + prev_v_out * 0.08
-        else:
-            v_out = v_target * 0.72 + prev_v_out * 0.28
-        v_out = max(0.04, min(1.0, v_out))
-
-        rhythm_env.append(r_out)
-        vocal_env.append(v_out)
-
-        prev_r_raw, prev_v_raw = r_cur, v_cur
-        prev_r_out, prev_v_out = r_out, v_out
-
-    return rhythm_env, vocal_env
+    try:
+        trim_cmd = [
+            "ffmpeg", "-y", "-threads", "1",
+            "-i", audio_path,
+            "-ss", f"{start_sec:.3f}",
+            "-t", f"{duration:.3f}",
+            "-vn", "-ac", "1", "-ar", "16000",
+            "-c:a", "pcm_s16le",
+            trimmed_wav,
+        ]
+        subprocess.run(trim_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
+        rhythm_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=45,lowpass=f=200")
+        vocal_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=300,lowpass=f=3000")
+        rhythm_env = _normalize_dynamic_envelope(rhythm_raw, attack=0.80, release=0.22, gamma=1.75)
+        vocal_env = _normalize_dynamic_envelope(vocal_raw, attack=0.85, release=0.28, gamma=1.55)
+        return rhythm_env, vocal_env
+    except Exception:
+        return [0.2] * total_frames, [0.2] * total_frames
+    finally:
+        if os.path.exists(trimmed_wav):
+            os.remove(trimmed_wav)
 
 
 def draw_symmetrical_dot_bar_equalizer(
@@ -414,11 +384,7 @@ def draw_symmetrical_dot_bar_equalizer(
     vocal_amp: float,
     palette: tuple[tuple[int, int, int], tuple[int, int, int]],
 ) -> int:
-    """
-    اکولایزر متقارنِ خطی-نقطه‌ای با حساسیت بالا روی وکال:
-    - در مرکز: میله‌های عمودیِ درخشانِ متقارن با ۳ قله
-    - در دو طرف: تبدیل نرم میله‌ها به نقطه‌های ریز و خط‌های افقیِ محوشونده
-    """
+    """اکولایزر متقارن خطی-نقطه‌ای حساس به وکال برای ریلز کامل."""
     core_col, glow_col = palette
 
     eq_w = 560
@@ -451,7 +417,6 @@ def draw_symmetrical_dot_bar_equalizer(
     bar_count = 57
     step_x = inner_w / max(1, bar_count - 1)
     max_half_h = (eq_h // 2) - 8
-    phase = f_idx * 0.24
 
     for i in range(bar_count):
         u = (i / max(1, bar_count - 1)) * 2.0 - 1.0
@@ -470,19 +435,18 @@ def draw_symmetrical_dot_bar_equalizer(
             )
             continue
 
-        vocal_weight = 0.84 if abs_u < 0.30 else 0.65
+        vocal_weight = 0.85 if abs_u < 0.28 else 0.55
         rhythm_weight = 1.0 - vocal_weight
         energy = vocal_amp * vocal_weight + rhythm_amp * rhythm_weight
 
-        ripple = 0.72 + 0.28 * abs(math.sin(phase - abs_u * 8.5))
-        half_h = int(max_half_h * profile * (0.14 + energy * 1.05) * ripple)
+        half_h = int(max_half_h * profile * (0.04 + energy * 1.15))
         half_h = max(2, min(max_half_h, half_h))
 
         bar_w = 3 if abs_u < 0.25 else 2
         y1 = center_y - half_h
         y2 = center_y + half_h
 
-        glow_a = int(min(210, 90 + energy * 120) * min(1.0, profile + 0.2))
+        glow_a = int(min(210, 45 + energy * 165) * min(1.0, profile + 0.2))
         draw_glow.line([(x, y1), (x, y2)], fill=(glow_col[0], glow_col[1], glow_col[2], glow_a), width=bar_w + 4)
         draw_main.line([(x, y1), (x, y2)], fill=(core_col[0], core_col[1], core_col[2], 245), width=bar_w)
 
@@ -653,12 +617,12 @@ def build_synced_reel(
         str(FPS),
         "-i",
         "-",
+        "-i",
+        audio_path,
         "-ss",
         str(start_sec),
         "-t",
         str(duration),
-        "-i",
-        audio_path,
         "-map",
         "0:v",
         "-map",
@@ -679,8 +643,7 @@ def build_synced_reel(
         "192k",
         "-pix_fmt",
         "yuv420p",
-        "-t",
-        str(duration),
+        "-shortest",
         output_path,
     ]
 
@@ -696,19 +659,17 @@ def build_synced_reel(
         for f_idx in range(total_frames):
             raw_frame = dec_proc.stdout.read(frame_bytes_len) if dec_proc.stdout else b""
             if not raw_frame or len(raw_frame) < frame_bytes_len:
-                _log(f"اتمام یا توقف جریان فریم ورودی در فریم {f_idx}")
                 break
 
             if enc_proc.poll() is not None or not enc_proc.stdin or enc_proc.stdin.closed:
-                _log(f"فرآیند انکود ffmpeg در فریم {f_idx} زودتر بسته شد.")
                 break
 
             frame = Image.frombytes("RGB", (WIDTH, HEIGHT), raw_frame).convert("RGBA")
             frame = Image.alpha_composite(frame, bottom_shadow)
             frame = Image.alpha_composite(frame, headphone_overlay)
 
-            r_amp = rhythm_env[f_idx] if f_idx < len(rhythm_env) else 0.15
-            v_amp = vocal_env[f_idx] if f_idx < len(vocal_env) else 0.15
+            r_amp = rhythm_env[f_idx] if f_idx < len(rhythm_env) else 0.12
+            v_amp = vocal_env[f_idx] if f_idx < len(vocal_env) else 0.12
 
             draw_symmetrical_dot_bar_equalizer(frame, f_idx, r_amp, v_amp, selected_palette)
             frame.paste(wm_block, (fixed_wm_x, fixed_wm_y), wm_block)
@@ -716,26 +677,14 @@ def build_synced_reel(
             try:
                 enc_proc.stdin.write(frame.convert("RGB").tobytes())
                 written_frames += 1
-            except (BrokenPipeError, ValueError) as write_err:
-                _log(f"توقف نوشتن روی stdin انکود در فریم {f_idx}: {write_err}")
+            except (BrokenPipeError, ValueError):
                 break
-
-            if written_frames % 60 == 0 or written_frames == total_frames:
-                _log(f"پیشرفت فریم‌ها: {written_frames}/{total_frames}")
 
         if dec_proc.stdout and not dec_proc.stdout.closed:
             dec_proc.stdout.close()
         if enc_proc.stdin and not enc_proc.stdin.closed:
             try:
                 enc_proc.stdin.close()
-            except ValueError:
-                pass
-
-        dec_err = ""
-        if dec_proc.stderr:
-            try:
-                dec_err = dec_proc.stderr.read().decode("utf-8", errors="ignore").strip()
-                dec_proc.stderr.close()
             except ValueError:
                 pass
 
@@ -749,15 +698,6 @@ def build_synced_reel(
             _, enc_err_bytes = enc_proc.communicate(timeout=60)
             enc_err = (enc_err_bytes or b"").decode("utf-8", errors="ignore").strip()
         except ValueError:
-            if enc_proc.stderr:
-                try:
-                    enc_err = enc_proc.stderr.read().decode("utf-8", errors="ignore").strip()
-                except ValueError:
-                    pass
-
-        try:
-            enc_proc.wait(timeout=15)
-        except Exception:
             pass
 
         rc = enc_proc.returncode
@@ -768,21 +708,17 @@ def build_synced_reel(
         )
 
         if rc not in (0, None):
-            _log(f"خطای انکود ffmpeg با کد {rc}: {enc_err[-400:]}")
             if rc == -9:
                 return False, "خطا در ffmpeg (کد -9): رم کانتینر در لحظه انکود پر شد."
             if not file_ready:
                 return False, f"خطا در ffmpeg (کد {rc}):\n{enc_err[-1000:]}"
 
         if not file_ready:
-            _log(f"فایل خروجی ساخته نشد (rc={rc}). dec_err={dec_err[-300:]}")
-            return False, f"فایل ویدئویی نهایی ساخته نشد.\n{dec_err[-500:]}"
+            return False, "فایل ویدئویی نهایی ساخته نشد."
 
-        _log(f"ساخت ویدئو با موفقیت تمام شد ({written_frames} فریم، rc={rc}).")
         return True, f"ریلز {duration:.0f} ثانیه‌ای با قالب جدید و اکولایزر حساس به وکال آماده شد."
 
     except Exception as e:
-        _log(f"استثنا در build_synced_reel: {e}")
         for p in (dec_proc, enc_proc):
             if p.poll() is None:
                 p.kill()
@@ -798,15 +734,16 @@ def render_hd_black_equalizer_frame(
     f_idx: int,
     rhythm_amp: float,
     vocal_amp: float,
+    high_amp: float,
     palette: tuple[tuple[int, int, int], tuple[int, int, int]],
     width: int = EQ_ONLY_WIDTH,
     height: int = EQ_ONLY_HEIGHT,
 ) -> Image.Image:
     """
-    رندر یک فریم اکولایزر HD روی پس‌زمینه مشکی مطلق (#000000):
-    - قله اصلی پرقدرت و حساس به وکال در مرکز
-    - دو قله کوچک‌تر و قرینه در طرفین قله اصلی
-    - کناره‌های چپ و راست عملاً بی‌حرکت (نقطه‌های ریز + خطوط افقی محوشونده)
+    رندر فریم اکولایزر HD کاملاً واقعی (بدون موج مصنوعی استیکری):
+    - قله وسط مستقیماً با صدای خواننده (vocal_amp) بالا و پایین می‌رود
+    - دو قله جانبی با ترکیب ریتم و هارمونیک حرکت می‌کنند
+    - کناره‌های چپ و راست کاملاً آرام و نقطه‌ای می‌مانند
     """
     core_col, glow_col = palette
 
@@ -835,16 +772,14 @@ def render_hd_black_equalizer_frame(
     inner_w = inner_end - inner_start
     bar_count = 57
     step_x = inner_w / max(1, bar_count - 1)
-
-    max_half_h = int(height * 0.39)
-    phase = f_idx * 0.20
+    max_half_h = int(height * 0.40)
 
     for i in range(bar_count):
         u = (i / max(1, bar_count - 1)) * 2.0 - 1.0
         abs_u = abs(u)
         x = int(round(inner_start + i * step_x))
 
-        # کناره‌های بیرونی: نقطه‌های ریزِ کاملاً ثابت و محوشونده
+        # کناره‌های چپ و راست: نقطه‌های ریز ثابت و محوشونده
         if abs_u > 0.65:
             fade = max(0.20, 1.0 - (abs_u - 0.65) / 0.37)
             dot_alpha = int(205 * fade)
@@ -854,30 +789,26 @@ def render_hd_black_equalizer_frame(
             )
             continue
 
-        # پروفیل سه‌قله‌ای: قله اصلی وسط + دو قله کوچک‌تر قرینه در دو طرف
+        # پروفیل سه‌قله‌ای (قله اصلی وسط + دو قله کوچک جانبی)
         center_peak = math.exp(-((abs_u / 0.165) ** 2))
         side_peak = 0.48 * math.exp(-(((abs_u - 0.44) / 0.115) ** 2))
         profile = center_peak + side_peak
 
-        vocal_weight = 0.86 if abs_u < 0.28 else 0.66
-        rhythm_weight = 1.0 - vocal_weight
-        energy = vocal_amp * vocal_weight + rhythm_amp * rhythm_weight
+        # اتصال واقعی هر بخش به باند صوتی خودش
+        if abs_u < 0.26:
+            energy = vocal_amp * 0.85 + rhythm_amp * 0.15
+        else:
+            energy = high_amp * 0.55 + vocal_amp * 0.30 + rhythm_amp * 0.15
 
-        ripple = 0.74 + 0.26 * abs(math.sin(phase - abs_u * 8.2))
-        half_h = int(max_half_h * profile * (0.12 + energy * 1.08) * ripple)
+        half_h = int(max_half_h * profile * (0.04 + energy * 1.15))
         half_h = max(2, min(max_half_h, half_h))
 
-        if abs_u < 0.22:
-            half_w = 2
-            radius = 2
-        else:
-            half_w = 1
-            radius = 1
-
+        half_w = 2 if abs_u < 0.22 else 1
+        radius = half_w
         y1 = center_y - half_h
         y2 = center_y + half_h
 
-        glow_a = int(min(200, 75 + energy * 125) * min(1.0, profile + 0.15))
+        glow_a = int(min(210, 40 + energy * 170) * min(1.0, profile + 0.15))
         draw_glow.rounded_rectangle(
             (x - half_w - 2, y1 - 2, x + half_w + 2, y2 + 2),
             radius=radius + 2,
@@ -903,8 +834,7 @@ def build_black_eq_video(
     use_random_palette: bool = False,
 ) -> tuple[bool, str]:
     """
-    خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (#000000) فقط روی موزیک انتخاب‌شده،
-    مناسب برای استفاده مستقیم روی کپ‌کات با حالت Splice -> Lighten.
+    خروجی اکولایزر واقعی و حساس به وکال با پس‌زمینه مشکی مطلق + صدای تضمینی و همگام.
     """
     if not audio_path or not os.path.exists(audio_path):
         return False, "فایل موزیک یافت نشد."
@@ -925,137 +855,137 @@ def build_black_eq_video(
         start_sec = 0.0
         duration = min(_get_audio_duration(audio_path), float(MAX_DURATION))
 
-    if use_random_palette:
-        selected_palette = random.choice(RANDOM_EQ_PALETTES)
-    else:
-        selected_palette = ((255, 255, 255), (255, 232, 224))
-
-    _log(f"شروع ساخت اکولایزر مشکی HD ({duration:.1f}s @ {EQ_ONLY_FPS}fps)")
-
-    rhythm_env, vocal_env = extract_rhythm_and_vocal_envelopes(
-        audio_path, start_sec, duration, EQ_ONLY_FPS
+    selected_palette = (
+        random.choice(RANDOM_EQ_PALETTES)
+        if use_random_palette
+        else ((255, 255, 255), (255, 232, 224))
     )
 
-    enc_cmd = [
-        "ffmpeg",
-        "-y",
-        "-threads",
-        "1",
-        "-f",
-        "rawvideo",
-        "-vcodec",
-        "rawvideo",
-        "-s",
-        f"{EQ_ONLY_WIDTH}x{EQ_ONLY_HEIGHT}",
-        "-pix_fmt",
-        "rgb24",
-        "-r",
-        str(EQ_ONLY_FPS),
-        "-i",
-        "-",
-        "-ss",
-        str(start_sec),
-        "-t",
-        str(duration),
-        "-i",
-        audio_path,
-        "-map",
-        "0:v",
-        "-map",
-        "1:a",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-threads",
-        "1",
-        "-x264-params",
-        "threads=1:rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1",
-        "-crf",
-        "15",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "256k",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        "-t",
-        str(duration),
-        output_path,
-    ]
-
-    enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-    total_frames = max(1, int(duration * EQ_ONLY_FPS))
-    written_frames = 0
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+        trimmed_wav = tf.name
 
     try:
+        # ۱. برش دقیق صدا به WAV استاندارد (تضمین وجود صدا و همگام‌سازی ۱۰۰٪)
+        trim_cmd = [
+            "ffmpeg",
+            "-y",
+            "-threads",
+            "1",
+            "-i",
+            audio_path,
+            "-ss",
+            f"{start_sec:.3f}",
+            "-t",
+            f"{duration:.3f}",
+            "-vn",
+            "-ac",
+            "2",
+            "-ar",
+            "44100",
+            "-c:a",
+            "pcm_s16le",
+            trimmed_wav,
+        ]
+        subprocess.run(trim_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+
+        if not os.path.exists(trimmed_wav) or os.path.getsize(trimmed_wav) < 1000:
+            return False, "بازه انتخابی در فایل موزیک خالی است یا قابل خواندن نیست."
+
+        total_frames = max(1, int(duration * EQ_ONLY_FPS))
+
+        # ۲. استخراج ۳ باند واقعی از روی فایل برش‌خورده
+        rhythm_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=45,lowpass=f=200")
+        vocal_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=300,lowpass=f=3000")
+        high_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=2200,lowpass=f=7000")
+
+        rhythm_env = _normalize_dynamic_envelope(rhythm_raw, attack=0.80, release=0.22, gamma=1.75)
+        vocal_env = _normalize_dynamic_envelope(vocal_raw, attack=0.85, release=0.28, gamma=1.55)
+        high_env = _normalize_dynamic_envelope(high_raw, attack=0.75, release=0.25, gamma=1.60)
+
+        # ۳. رندر ویدئو و چسباندن مستقیم به همان WAV برش‌خورده
+        enc_cmd = [
+            "ffmpeg",
+            "-y",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-s",
+            f"{EQ_ONLY_WIDTH}x{EQ_ONLY_HEIGHT}",
+            "-pix_fmt",
+            "rgb24",
+            "-r",
+            str(EQ_ONLY_FPS),
+            "-i",
+            "-",
+            "-i",
+            trimmed_wav,
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-threads",
+            "1",
+            "-x264-params",
+            "threads=1:rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1",
+            "-crf",
+            "15",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "256k",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            "-shortest",
+            output_path,
+        ]
+
+        enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        written_frames = 0
+
         for f_idx in range(total_frames):
             if enc_proc.poll() is not None or not enc_proc.stdin or enc_proc.stdin.closed:
-                _log(f"انکود اکولایزر در فریم {f_idx} زودتر متوقف شد.")
                 break
-
-            r_amp = rhythm_env[f_idx] if f_idx < len(rhythm_env) else 0.12
-            v_amp = vocal_env[f_idx] if f_idx < len(vocal_env) else 0.12
 
             frame_rgb = render_hd_black_equalizer_frame(
                 f_idx=f_idx,
-                rhythm_amp=r_amp,
-                vocal_amp=v_amp,
+                rhythm_amp=rhythm_env[f_idx],
+                vocal_amp=vocal_env[f_idx],
+                high_amp=high_env[f_idx],
                 palette=selected_palette,
                 width=EQ_ONLY_WIDTH,
                 height=EQ_ONLY_HEIGHT,
             )
-
             try:
                 enc_proc.stdin.write(frame_rgb.tobytes())
                 written_frames += 1
-            except (BrokenPipeError, ValueError) as write_err:
-                _log(f"خطای نوشتن فریم {f_idx}: {write_err}")
+            except (BrokenPipeError, ValueError):
                 break
 
         if enc_proc.stdin and not enc_proc.stdin.closed:
-            try:
-                enc_proc.stdin.close()
-            except ValueError:
-                pass
+            enc_proc.stdin.close()
 
-        enc_err = ""
-        try:
-            _, enc_err_bytes = enc_proc.communicate(timeout=60)
-            enc_err = (enc_err_bytes or b"").decode("utf-8", errors="ignore").strip()
-        except ValueError:
-            if enc_proc.stderr:
-                try:
-                    enc_err = enc_proc.stderr.read().decode("utf-8", errors="ignore").strip()
-                except ValueError:
-                    pass
+        _, enc_err_bytes = enc_proc.communicate(timeout=60)
+        enc_err = (enc_err_bytes or b"").decode("utf-8", errors="ignore").strip()
 
-        rc = enc_proc.returncode
-        file_ready = (
-            written_frames > 0
-            and os.path.exists(output_path)
-            and os.path.getsize(output_path) > 0
-        )
+        if enc_proc.returncode not in (0, None) or not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+            return False, f"خطا در ساخت اکولایزر (کد {enc_proc.returncode}):\n{enc_err[-600:]}"
 
-        if rc not in (0, None):
-            if rc == -9:
-                return False, "خطا در ffmpeg (کد -9): رم کانتینر پر شد."
-            if not file_ready:
-                return False, f"خطا در ساخت اکولایزر (کد {rc}):\n{enc_err[-800:]}"
-
-        if not file_ready:
-            return False, "فایل ویدئویی اکولایزر ساخته نشد."
-
-        _log(f"ساخت اکولایزر مشکی HD تمام شد ({written_frames} فریم).")
-        return True, f"اکولایزر مشکی HD ({duration:.0f} ثانیه | 30fps) آماده شد."
+        return True, f"اکولایزر واقعی و همگام با صدا ({duration:.0f} ثانیه | 30fps) آماده شد."
 
     except Exception as e:
-        _log(f"استثنا در build_black_eq_video: {e}")
-        if enc_proc.poll() is None:
-            enc_proc.kill()
         return False, f"خطا در ساخت اکولایزر: {str(e)[:300]}"
+    finally:
+        if os.path.exists(trimmed_wav):
+            os.remove(trimmed_wav)
 
 
 # ============================================================
@@ -1119,11 +1049,7 @@ def _get_active_cover_path() -> str | None:
 
 
 def _prepare_cover_images(cover_path: str | None, workdir: str) -> tuple[str | None, str | None]:
-    """
-    کاور را به دو نسخه استاندارد RGB JPEG تبدیل می‌کند:
-    1) نسخه باکیفیت (800x800) برای درج بدون خطا داخل فایل MP3
-    2) نسخه تامبنیل (320x320) برای نمایش تضمینی کاور در پلیر تلگرام
-    """
+    """تبدیل کاور به دو نسخه JPEG استاندارد (۸۰۰x۸۰۰ برای MP3 و ۳۲۰x۳۲۰ برای تامبنیل تلگرام)."""
     if not cover_path or not os.path.exists(cover_path):
         return None, None
     try:
@@ -1160,9 +1086,9 @@ def prepare_channel_music_package(
     fallback_artist: str = "",
 ) -> tuple[bool, dict | str]:
     """
-    موزیک خام را برای انتشار در کانال آماده می‌کند:
-    1. پاک‌سازی متادیتا و درج تگ‌های ID3 کانال (title, artist, album, comment) + کاور ثابت
-    2. ساخت دموی ۴۰ ثانیه‌ای ویس (Opus 48k) با فید ورودی و خروجی نرم
+    آماده‌سازی پکیج کامل موزیک برای انتشار در کانال:
+    1. فایل کامل MP3 با متادیتای تمیز و کاور اختصاصی
+    2. دموی ۴۰ ثانیه‌ای ویس (Opus 48k) با Fade In / Out
     """
     if not audio_path or not os.path.exists(audio_path):
         return False, "فایل موزیک یافت نشد."
@@ -1190,7 +1116,6 @@ def prepare_channel_music_package(
     cover_path = _get_active_cover_path()
     embed_cover_jpg, ready_thumb = _prepare_cover_images(cover_path, workdir)
 
-    # ۱. ساخت فایل کامل MP3 با متادیتا و کاور اختصاصی کانال
     full_cmd = [
         "ffmpeg",
         "-y",
@@ -1247,7 +1172,6 @@ def prepare_channel_music_package(
         err = (e.stderr or b"").decode("utf-8", errors="ignore").strip()
         return False, f"خطا در ادیت فایل کامل موزیک:\n{err[-600:]}"
 
-    # ۲. ساخت دموی ۴۰ ثانیه‌ای ویس (Opus 48k) با Fade In / Out
     if demo_start_str:
         demo_start = max(0.0, parse_time_to_seconds(demo_start_str))
         if demo_start >= total_dur - 3.0:
@@ -1270,12 +1194,12 @@ def prepare_channel_music_package(
         "-y",
         "-threads",
         "1",
+        "-i",
+        audio_path,
         "-ss",
         f"{demo_start:.2f}",
         "-t",
         f"{demo_dur:.2f}",
-        "-i",
-        audio_path,
         "-vn",
         "-af",
         f"afade=t=in:st=0:d={fade_in:.2f},afade=t=out:st={fade_out_start:.2f}:d={fade_out:.2f}",
