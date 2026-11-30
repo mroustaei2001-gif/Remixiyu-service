@@ -21,6 +21,11 @@ WIDTH = 720
 HEIGHT = 1280
 FPS = 20
 
+# تنظیمات خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (برای کپ‌کات)
+EQ_ONLY_WIDTH = 1080
+EQ_ONLY_HEIGHT = 280
+EQ_ONLY_FPS = 30
+
 # تنظیمات ظاهری قالب
 WM_TEXT_ALPHA = 180
 WM_ICON_OPACITY = 0.94
@@ -195,6 +200,28 @@ def parse_time_to_seconds(t_str: str) -> float:
     raise ValueError("فرمت زمان نامعتبر است. مثال درست: 00:35")
 
 
+def _get_audio_duration(audio_path: str) -> float:
+    """مدت زمان دقیق فایل صوتی را با ffprobe می‌خواند."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        audio_path,
+    ]
+    try:
+        out = subprocess.check_output(cmd, stderr=subprocess.PIPE, timeout=15)
+        val = float(out.decode("utf-8", errors="ignore").strip())
+        if val > 0:
+            return val
+    except Exception:
+        pass
+    return float(MAX_DURATION)
+
+
 def cut_audio_segment(
     audio_path: str, output_audio_path: str, start_str: str, end_str: str
 ) -> tuple[bool, float, str]:
@@ -316,7 +343,7 @@ def extract_rhythm_and_vocal_envelopes(
 ) -> tuple[list[float], list[float]]:
     """
     تشخیص مجزای ریتم و وکال با حساسیت بالا روی وکال (صدای خواننده و کلمات تاکیدی):
-    - باند وکال دقیقاً روی محدوده صدای انسان (300Hz تا 3400Hz) با گین بالا و واکنش سریع.
+    - باند وکال دقیقاً روی محدوده صدای انسان (320Hz تا 3400Hz) با گین بالا و واکنش سریع.
     """
     total_frames = max(1, int(duration * fps))
 
@@ -330,7 +357,6 @@ def extract_rhythm_and_vocal_envelopes(
         sample_rate=8000,
     )
 
-    # فیلتر تخصصی وکال با حساسیت بالا روی صدای خواننده
     vocal_raw = _extract_pcm_envelope(
         audio_path,
         start_sec,
@@ -353,21 +379,18 @@ def extract_rhythm_and_vocal_envelopes(
     prev_v_out = 0.15
 
     for r_cur, v_cur in zip(rhythm_raw, vocal_raw):
-        # ریتم ملایم‌تر
         r_hit = max(0.0, r_cur - prev_r_raw) * 1.8
         if r_cur > rhythm_avg * 1.2:
             r_hit += (r_cur - rhythm_avg * 1.2) * 0.7
         r_target = min(1.0, r_cur * 0.85 + r_hit)
         r_out = max(0.05, r_target * 0.80 + prev_r_out * 0.20)
 
-        # وکال بسیار حساس و سریع به شروع کلمات و اوج صدا
         v_onset = max(0.0, v_cur - prev_v_raw) * 2.6
         v_boost = 0.0
         if v_cur > vocal_avg * 1.05:
             v_boost = (v_cur - vocal_avg * 1.05) * 1.25
         v_target = min(1.0, v_cur * 0.95 + v_onset + v_boost)
 
-        # حمله سریع (attack) هنگام خواندن و افت روان (release) هنگام مکث
         if v_target > prev_v_out:
             v_out = v_target * 0.92 + prev_v_out * 0.08
         else:
@@ -412,39 +435,32 @@ def draw_symmetrical_dot_bar_equalizer(
     draw_glow = ImageDraw.Draw(glow_layer)
     draw_main = ImageDraw.Draw(main_layer)
 
-    # خطوط افقیِ بسیار ظریف و محوشونده در منتهاالیه چپ و راست
     wing_len = 52
     for dx in range(wing_len):
         t = dx / max(1, wing_len - 1)
         alpha = int(140 * (t ** 1.4))
-        # سمت چپ
         lx = pad + dx
         draw_main.point((lx, center_y), fill=(core_col[0], core_col[1], core_col[2], alpha))
-        # سمت راست
         rx = pad + eq_w - 1 - dx
         draw_main.point((rx, center_y), fill=(core_col[0], core_col[1], core_col[2], alpha))
 
-    # بخش میله‌ها و نقطه‌های متقارن در وسط
     inner_start = pad + wing_len + 6
     inner_end = pad + eq_w - wing_len - 6
     inner_w = inner_end - inner_start
-    bar_count = 57  # فرد باشد تا دقیقاً یک میله مرکزی داشته باشیم
+    bar_count = 57
     step_x = inner_w / max(1, bar_count - 1)
     max_half_h = (eq_h // 2) - 8
     phase = f_idx * 0.24
 
     for i in range(bar_count):
-        # u از -1.0 (چپ) تا +1.0 (راست)؛ 0.0 دقیقاً مرکز
         u = (i / max(1, bar_count - 1)) * 2.0 - 1.0
         abs_u = abs(u)
         x = int(inner_start + i * step_x)
 
-        # سه قله متقارن: قله اصلی در مرکز (abs_u=0) و دو قله جانبی در abs_u=0.45
         center_peak = math.exp(-((abs_u / 0.17) ** 2))
         side_peak = 0.52 * math.exp(-(((abs_u - 0.44) / 0.12) ** 2))
         profile = center_peak + side_peak
 
-        # بخش‌های بیرونی (abs_u > 0.65) به نقطه‌های ریز تبدیل می‌شوند
         if abs_u > 0.66:
             dot_alpha = int(195 * max(0.25, 1.0 - (abs_u - 0.66) / 0.36))
             draw_main.ellipse(
@@ -453,12 +469,10 @@ def draw_symmetrical_dot_bar_equalizer(
             )
             continue
 
-        # وزن‌دهی بسیار بالا به وکال (به‌ویژه در قله مرکزی و میانی)
         vocal_weight = 0.84 if abs_u < 0.30 else 0.65
         rhythm_weight = 1.0 - vocal_weight
         energy = vocal_amp * vocal_weight + rhythm_amp * rhythm_weight
 
-        # موج زنده و پویا روی میله‌ها
         ripple = 0.72 + 0.28 * abs(math.sin(phase - abs_u * 8.5))
         half_h = int(max_half_h * profile * (0.14 + energy * 1.05) * ripple)
         half_h = max(2, min(max_half_h, half_h))
@@ -467,11 +481,8 @@ def draw_symmetrical_dot_bar_equalizer(
         y1 = center_y - half_h
         y2 = center_y + half_h
 
-        # هاله نوری پشت میله‌های فعال
         glow_a = int(min(210, 90 + energy * 120) * min(1.0, profile + 0.2))
         draw_glow.line([(x, y1), (x, y2)], fill=(glow_col[0], glow_col[1], glow_col[2], glow_a), width=bar_w + 4)
-
-        # میله اصلی با سرِ گرد
         draw_main.line([(x, y1), (x, y2)], fill=(core_col[0], core_col[1], core_col[2], 245), width=bar_w)
 
     glow_blurred = glow_layer.filter(ImageFilter.GaussianBlur(radius=6))
@@ -521,23 +532,19 @@ def make_framed_bottom_watermark(
     draw = ImageDraw.Draw(block)
     mid_y = total_h // 2
 
-    # خط افقی محوشونده سمت چپ و راست
     for dx in range(wing_len):
         t = dx / max(1, wing_len - 1)
         a = int(125 * (t ** 1.3))
         draw.point((dx, mid_y), fill=(230, 230, 235, a))
         draw.point((total_w - 1 - dx, mid_y), fill=(230, 230, 235, a))
 
-    # عکس کانال در مرکز-چپ
     av_x = wing_len + wing_gap
     av_y = (total_h - avatar_h) // 2
     block.paste(channel_avatar, (av_x, av_y), channel_avatar)
 
-    # دو ردیف تلگرام و اینستاگرام کنار عکس کانال
     col_x = av_x + avatar_w + avatar_gap
     col_y = (total_h - text_col_h) // 2
 
-    # ردیف اول: تلگرام
     tg_icon_y = col_y + (row_h - icon_size) // 2
     tg_text_y = col_y + (row_h - tg_h) // 2
     block.paste(tg_logo, (col_x, tg_icon_y), tg_logo)
@@ -548,7 +555,6 @@ def make_framed_bottom_watermark(
         fill=(245, 245, 250, WM_TEXT_ALPHA),
     )
 
-    # ردیف دوم: اینستاگرام
     row2_y = col_y + row_h + row_gap
     ig_icon_y = row2_y + (row_h - icon_size) // 2
     ig_text_y = row2_y + (row_h - ig_h) // 2
@@ -787,3 +793,283 @@ def build_synced_reel(
             if p.poll() is None:
                 p.kill()
         return False, f"خطا در ساخت ویدئو: {str(e)[:300]}"
+
+
+# ============================================================
+# بخش جدید: ساخت اکولایزر خالی با پس‌زمینه مشکی مطلق برای کپ‌کات
+# ============================================================
+
+
+def render_hd_black_equalizer_frame(
+    f_idx: int,
+    rhythm_amp: float,
+    vocal_amp: float,
+    palette: tuple[tuple[int, int, int], tuple[int, int, int]],
+    width: int = EQ_ONLY_WIDTH,
+    height: int = EQ_ONLY_HEIGHT,
+) -> Image.Image:
+    """
+    رندر یک فریم اکولایزر HD روی پس‌زمینه مشکی مطلق (#000000):
+    - قله اصلی پرقدرت و حساس به وکال در مرکز
+    - دو قله کوچک‌تر و قرینه در طرفین قله اصلی
+    - کناره‌های چپ و راست عملاً بی‌حرکت (نقطه‌های ریز + خطوط افقی محوشونده)
+    """
+    core_col, glow_col = palette
+
+    bg = Image.new("RGBA", (width, height), (0, 0, 0, 255))
+    glow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    main_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+
+    draw_glow = ImageDraw.Draw(glow_layer)
+    draw_main = ImageDraw.Draw(main_layer)
+
+    center_y = height // 2
+    pad_x = 46
+    wing_len = 96
+
+    # خطوط افقی بسیار ظریف و محوشونده در منتهاالیه چپ و راست
+    for dx in range(wing_len):
+        t = dx / max(1, wing_len - 1)
+        alpha = int(135 * (t ** 1.45))
+        col = (core_col[0], core_col[1], core_col[2], alpha)
+        lx = pad_x + dx
+        rx = width - 1 - pad_x - dx
+        draw_main.line([(lx, center_y), (lx, center_y + 1)], fill=col)
+        draw_main.line([(rx, center_y), (rx, center_y + 1)], fill=col)
+
+    # محدوده میله‌ها و نقطه‌های متقارن
+    inner_start = pad_x + wing_len + 14
+    inner_end = width - pad_x - wing_len - 14
+    inner_w = inner_end - inner_start
+    bar_count = 57  # عدد فرد برای تقارن دقیق حول میله وسط
+    step_x = inner_w / max(1, bar_count - 1)
+
+    max_half_h = int(height * 0.39)
+    phase = f_idx * 0.20
+
+    for i in range(bar_count):
+        # u از -1.0 (چپ) تا +1.0 (راست)؛ 0.0 دقیقاً مرکز
+        u = (i / max(1, bar_count - 1)) * 2.0 - 1.0
+        abs_u = abs(u)
+        x = int(round(inner_start + i * step_x))
+
+        # کناره‌های بیرونی: نقطه‌های ریزِ کاملاً ثابت و محوشونده (عملاً بدون حرکت)
+        if abs_u > 0.65:
+            fade = max(0.20, 1.0 - (abs_u - 0.65) / 0.37)
+            dot_alpha = int(205 * fade)
+            draw_main.ellipse(
+                (x - 1, center_y - 1, x + 2, center_y + 2),
+                fill=(core_col[0], core_col[1], core_col[2], dot_alpha),
+            )
+            continue
+
+        # پروفیل سه‌قله‌ای: قله اصلی وسط + دو قله کوچک‌تر قرینه در دو طرف
+        center_peak = math.exp(-((abs_u / 0.165) ** 2))
+        side_peak = 0.48 * math.exp(-(((abs_u - 0.44) / 0.115) ** 2))
+        profile = center_peak + side_peak
+
+        # حساسیت بسیار بالا به وکال در قله وسط و ترکیب وکال/ریتم در قله‌های جانبی
+        vocal_weight = 0.86 if abs_u < 0.28 else 0.66
+        rhythm_weight = 1.0 - vocal_weight
+        energy = vocal_amp * vocal_weight + rhythm_amp * rhythm_weight
+
+        # موج زنده و روان
+        ripple = 0.74 + 0.26 * abs(math.sin(phase - abs_u * 8.2))
+        half_h = int(max_half_h * profile * (0.12 + energy * 1.08) * ripple)
+        half_h = max(2, min(max_half_h, half_h))
+
+        # ضخامت میله‌ها (کمی پررنگ‌تر در مرکز، ظریف‌تر در کناره‌ها)
+        if abs_u < 0.22:
+            half_w = 2
+            radius = 2
+        else:
+            half_w = 1
+            radius = 1
+
+        y1 = center_y - half_h
+        y2 = center_y + half_h
+
+        # هاله نوری نرم پشت میله‌های فعال
+        glow_a = int(min(200, 75 + energy * 125) * min(1.0, profile + 0.15))
+        draw_glow.rounded_rectangle(
+            (x - half_w - 2, y1 - 2, x + half_w + 2, y2 + 2),
+            radius=radius + 2,
+            fill=(glow_col[0], glow_col[1], glow_col[2], glow_a),
+        )
+
+        # میله اصلی با سرِ کاملاً گرد و تیز
+        draw_main.rounded_rectangle(
+            (x - half_w, y1, x + half_w, y2),
+            radius=radius,
+            fill=(core_col[0], core_col[1], core_col[2], 252),
+        )
+
+    glow_blurred = glow_layer.filter(ImageFilter.GaussianBlur(radius=7))
+    out = Image.alpha_composite(bg, glow_blurred)
+    out = Image.alpha_composite(out, main_layer)
+    return out.convert("RGB")
+
+
+def build_black_eq_video(
+    audio_path: str,
+    output_path: str,
+    start_str: str | None = None,
+    end_str: str | None = None,
+    use_random_palette: bool = False,
+) -> tuple[bool, str]:
+    """
+    خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (#000000) فقط روی موزیک انتخاب‌شده،
+    مناسب برای استفاده مستقیم روی کپ‌کات با حالت Splice -> Lighten.
+    اگر start_str و end_str ارسال نشود، از ابتدای موزیک تا انتها (حداکثر ۶۰ ثانیه) خروجی می‌گیرد.
+    """
+    if not audio_path or not os.path.exists(audio_path):
+        return False, "فایل موزیک یافت نشد."
+
+    if start_str and end_str:
+        start_sec = parse_time_to_seconds(start_str)
+        end_sec = parse_time_to_seconds(end_str)
+        if start_sec < 0 or end_sec <= start_sec:
+            return False, "زمان پایان باید بزرگ‌تر از زمان شروع باشد."
+        duration = min(end_sec - start_sec, float(MAX_DURATION))
+    elif start_str:
+        start_sec = parse_time_to_seconds(start_str)
+        if start_sec < 0:
+            return False, "زمان شروع نامعتبر است."
+        total_dur = _get_audio_duration(audio_path)
+        duration = min(max(1.0, total_dur - start_sec), float(MAX_DURATION))
+    else:
+        start_sec = 0.0
+        duration = min(_get_audio_duration(audio_path), float(MAX_DURATION))
+
+    # پیش‌فرض: سفید خالص با هاله سفید-گرم بسیار ملایم (مشابه طرح مرجع)
+    if use_random_palette:
+        selected_palette = random.choice(RANDOM_EQ_PALETTES)
+    else:
+        selected_palette = ((255, 255, 255), (255, 232, 224))
+
+    _log(f"شروع ساخت اکولایزر مشکی HD ({duration:.1f}s @ {EQ_ONLY_FPS}fps)")
+
+    rhythm_env, vocal_env = extract_rhythm_and_vocal_envelopes(
+        audio_path, start_sec, duration, EQ_ONLY_FPS
+    )
+
+    enc_cmd = [
+        "ffmpeg",
+        "-y",
+        "-threads",
+        "1",
+        "-f",
+        "rawvideo",
+        "-vcodec",
+        "rawvideo",
+        "-s",
+        f"{EQ_ONLY_WIDTH}x{EQ_ONLY_HEIGHT}",
+        "-pix_fmt",
+        "rgb24",
+        "-r",
+        str(EQ_ONLY_FPS),
+        "-i",
+        "-",
+        "-ss",
+        str(start_sec),
+        "-t",
+        str(duration),
+        "-i",
+        audio_path,
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-threads",
+        "1",
+        "-x264-params",
+        "threads=1:rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1",
+        "-crf",
+        "15",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "256k",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        "-t",
+        str(duration),
+        output_path,
+    ]
+
+    enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    total_frames = max(1, int(duration * EQ_ONLY_FPS))
+    written_frames = 0
+
+    try:
+        for f_idx in range(total_frames):
+            if enc_proc.poll() is not None or not enc_proc.stdin or enc_proc.stdin.closed:
+                _log(f"انکود اکولایزر در فریم {f_idx} زودتر متوقف شد.")
+                break
+
+            r_amp = rhythm_env[f_idx] if f_idx < len(rhythm_env) else 0.12
+            v_amp = vocal_env[f_idx] if f_idx < len(vocal_env) else 0.12
+
+            frame_rgb = render_hd_black_equalizer_frame(
+                f_idx=f_idx,
+                rhythm_amp=r_amp,
+                vocal_amp=v_amp,
+                palette=selected_palette,
+                width=EQ_ONLY_WIDTH,
+                height=EQ_ONLY_HEIGHT,
+            )
+
+            try:
+                enc_proc.stdin.write(frame_rgb.tobytes())
+                written_frames += 1
+            except (BrokenPipeError, ValueError) as write_err:
+                _log(f"خطای نوشتن فریم {f_idx}: {write_err}")
+                break
+
+        if enc_proc.stdin and not enc_proc.stdin.closed:
+            try:
+                enc_proc.stdin.close()
+            except ValueError:
+                pass
+
+        enc_err = ""
+        try:
+            _, enc_err_bytes = enc_proc.communicate(timeout=60)
+            enc_err = (enc_err_bytes or b"").decode("utf-8", errors="ignore").strip()
+        except ValueError:
+            if enc_proc.stderr:
+                try:
+                    enc_err = enc_proc.stderr.read().decode("utf-8", errors="ignore").strip()
+                except ValueError:
+                    pass
+
+        rc = enc_proc.returncode
+        file_ready = (
+            written_frames > 0
+            and os.path.exists(output_path)
+            and os.path.getsize(output_path) > 0
+        )
+
+        if rc not in (0, None):
+            if rc == -9:
+                return False, "خطا در ffmpeg (کد -9): رم کانتینر پر شد."
+            if not file_ready:
+                return False, f"خطا در ساخت اکولایزر (کد {rc}):\n{enc_err[-800:]}"
+
+        if not file_ready:
+            return False, "فایل ویدئویی اکولایزر ساخته نشد."
+
+        _log(f"ساخت اکولایزر مشکی HD تمام شد ({written_frames} فریم).")
+        return True, f"اکولایزر مشکی HD ({duration:.0f} ثانیه | 30fps) آماده شد."
+
+    except Exception as e:
+        _log(f"استثنا در build_black_eq_video: {e}")
+        if enc_proc.poll() is None:
+            enc_proc.kill()
+        return False, f"خطا در ساخت اکولایزر: {str(e)[:300]}"
