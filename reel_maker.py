@@ -238,10 +238,10 @@ def cut_audio_segment(
         "-y",
         "-threads",
         "1",
-        "-i",
-        audio_path,
         "-ss",
         str(start_sec),
+        "-i",
+        audio_path,
         "-t",
         str(duration),
         "-vn",
@@ -349,8 +349,8 @@ def extract_rhythm_and_vocal_envelopes(
     try:
         trim_cmd = [
             "ffmpeg", "-y", "-threads", "1",
-            "-i", audio_path,
             "-ss", f"{start_sec:.3f}",
+            "-i", audio_path,
             "-t", f"{duration:.3f}",
             "-vn", "-ac", "1", "-ar", "16000",
             "-c:a", "pcm_s16le",
@@ -429,7 +429,6 @@ def draw_symmetrical_dot_bar_equalizer(
             )
             continue
 
-        # بالانس ریتم و وکال برای دیده‌شدن واضح ضرب آهنگ همراه با صدای خواننده
         if abs_u < 0.28:
             energy = rhythm_amp * 0.55 + vocal_amp * 0.45
         else:
@@ -610,10 +609,10 @@ def build_synced_reel(
         str(FPS),
         "-i",
         "-",
-        "-i",
-        audio_path,
         "-ss",
         str(start_sec),
+        "-i",
+        audio_path,
         "-t",
         str(duration),
         "-map",
@@ -792,7 +791,7 @@ def render_hd_black_equalizer_frame(
         side_peak = 0.48 * math.exp(-(((abs_u - 0.44) / 0.115) ** 2))
         profile = center_peak + side_peak
 
-        # بالانس جدید: ریتم (ضرب و بیس) کاملاً به چشم می‌آید و وکال هم زنده است
+        # بالانس ریتم و وکال
         if abs_u < 0.26:
             energy = rhythm_amp * 0.55 + vocal_amp * 0.45
         else:
@@ -867,10 +866,10 @@ def build_black_eq_video(
             "-y",
             "-threads",
             "1",
-            "-i",
-            audio_path,
             "-ss",
             f"{start_sec:.3f}",
+            "-i",
+            audio_path,
             "-t",
             f"{duration:.3f}",
             "-vn",
@@ -1202,7 +1201,6 @@ def prepare_channel_music_package(
     fade_out = min(2.5, demo_dur * 0.20)
     fade_out_start = max(0.0, demo_dur - fade_out)
 
-    # asetpts=PTS-STARTPTS تایم‌استمپ برش را به صفر برمی‌گرداند تا afade هرگز صدا را قطع نکند
     af_chain = (
         f"asetpts=PTS-STARTPTS,"
         f"afade=t=in:st=0:d={fade_in:.2f},"
@@ -1213,8 +1211,8 @@ def prepare_channel_music_package(
         "ffmpeg",
         "-y",
         "-threads", "1",
-        "-i", audio_path,
         "-ss", f"{demo_start:.2f}",
+        "-i", audio_path,
         "-t", f"{demo_dur:.2f}",
         "-vn",
         "-af", af_chain,
