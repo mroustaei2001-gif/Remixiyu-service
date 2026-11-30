@@ -26,10 +26,10 @@ WIDTH = 720
 HEIGHT = 1280
 FPS = 20
 
-# تنظیمات خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (مخصوص کپ‌کات)
-EQ_ONLY_WIDTH = 1080
-EQ_ONLY_HEIGHT = 280
-EQ_ONLY_FPS = 30
+# تنظیمات خروجی اکولایزر خالی با پس‌زمینه مشکی مطلق (مخصوص کپ‌کات و کم‌مصرف در رم)
+EQ_ONLY_WIDTH = 900
+EQ_ONLY_HEIGHT = 240
+EQ_ONLY_FPS = 24
 
 # تنظیمات ظاهری قالب ریلز
 WM_TEXT_ALPHA = 180
@@ -293,7 +293,10 @@ def _extract_raw_rms(
         return [0.0] * total_frames
     finally:
         if os.path.exists(pcm_path):
-            os.remove(pcm_path)
+            try:
+                os.remove(pcm_path)
+            except Exception:
+                pass
 
     if not raw:
         return [0.0] * total_frames
@@ -374,7 +377,10 @@ def extract_rhythm_and_vocal_envelopes(
         return [0.2] * total_frames, [0.2] * total_frames
     finally:
         if os.path.exists(trimmed_wav):
-            os.remove(trimmed_wav)
+            try:
+                os.remove(trimmed_wav)
+            except Exception:
+                pass
 
 
 def draw_symmetrical_dot_bar_equalizer(
@@ -677,15 +683,18 @@ def build_synced_reel(
             try:
                 enc_proc.stdin.write(frame.convert("RGB").tobytes())
                 written_frames += 1
-            except (BrokenPipeError, ValueError):
+            except (BrokenPipeError, ValueError, OSError):
                 break
 
         if dec_proc.stdout and not dec_proc.stdout.closed:
-            dec_proc.stdout.close()
+            try:
+                dec_proc.stdout.close()
+            except Exception:
+                pass
         if enc_proc.stdin and not enc_proc.stdin.closed:
             try:
                 enc_proc.stdin.close()
-            except ValueError:
+            except Exception:
                 pass
 
         try:
@@ -697,7 +706,7 @@ def build_synced_reel(
         try:
             _, enc_err_bytes = enc_proc.communicate(timeout=60)
             enc_err = (enc_err_bytes or b"").decode("utf-8", errors="ignore").strip()
-        except ValueError:
+        except Exception:
             pass
 
         rc = enc_proc.returncode
@@ -721,7 +730,10 @@ def build_synced_reel(
     except Exception as e:
         for p in (dec_proc, enc_proc):
             if p.poll() is None:
-                p.kill()
+                try:
+                    p.kill()
+                except Exception:
+                    pass
         return False, f"خطا در ساخت ویدئو: {str(e)[:300]}"
 
 
@@ -755,8 +767,8 @@ def render_hd_black_equalizer_frame(
     draw_main = ImageDraw.Draw(main_layer)
 
     center_y = height // 2
-    pad_x = 46
-    wing_len = 96
+    pad_x = 40
+    wing_len = 78
 
     for dx in range(wing_len):
         t = dx / max(1, wing_len - 1)
@@ -767,8 +779,8 @@ def render_hd_black_equalizer_frame(
         draw_main.line([(lx, center_y), (lx, center_y + 1)], fill=col)
         draw_main.line([(rx, center_y), (rx, center_y + 1)], fill=col)
 
-    inner_start = pad_x + wing_len + 14
-    inner_end = width - pad_x - wing_len - 14
+    inner_start = pad_x + wing_len + 12
+    inner_end = width - pad_x - wing_len - 12
     inner_w = inner_end - inner_start
     bar_count = 57
     step_x = inner_w / max(1, bar_count - 1)
@@ -779,7 +791,6 @@ def render_hd_black_equalizer_frame(
         abs_u = abs(u)
         x = int(round(inner_start + i * step_x))
 
-        # کناره‌های چپ و راست: نقطه‌های ریز ثابت و محوشونده
         if abs_u > 0.65:
             fade = max(0.20, 1.0 - (abs_u - 0.65) / 0.37)
             dot_alpha = int(205 * fade)
@@ -789,12 +800,10 @@ def render_hd_black_equalizer_frame(
             )
             continue
 
-        # پروفیل سه‌قله‌ای (قله اصلی وسط + دو قله کوچک جانبی)
         center_peak = math.exp(-((abs_u / 0.165) ** 2))
         side_peak = 0.48 * math.exp(-(((abs_u - 0.44) / 0.115) ** 2))
         profile = center_peak + side_peak
 
-        # اتصال واقعی هر بخش به باند صوتی خودش
         if abs_u < 0.26:
             energy = vocal_amp * 0.85 + rhythm_amp * 0.15
         else:
@@ -820,7 +829,7 @@ def render_hd_black_equalizer_frame(
             fill=(core_col[0], core_col[1], core_col[2], 252),
         )
 
-    glow_blurred = glow_layer.filter(ImageFilter.GaussianBlur(radius=7))
+    glow_blurred = glow_layer.filter(ImageFilter.GaussianBlur(radius=6))
     out = Image.alpha_composite(bg, glow_blurred)
     out = Image.alpha_composite(out, main_layer)
     return out.convert("RGB")
@@ -864,8 +873,8 @@ def build_black_eq_video(
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
         trimmed_wav = tf.name
 
+    enc_proc = None
     try:
-        # ۱. برش دقیق صدا به WAV استاندارد (تضمین وجود صدا و همگام‌سازی ۱۰۰٪)
         trim_cmd = [
             "ffmpeg",
             "-y",
@@ -886,14 +895,15 @@ def build_black_eq_video(
             "pcm_s16le",
             trimmed_wav,
         ]
-        subprocess.run(trim_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-
-        if not os.path.exists(trimmed_wav) or os.path.getsize(trimmed_wav) < 1000:
-            return False, "بازه انتخابی در فایل موزیک خالی است یا قابل خواندن نیست."
+        trim_res = subprocess.run(
+            trim_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60
+        )
+        if trim_res.returncode != 0 or not os.path.exists(trimmed_wav) or os.path.getsize(trimmed_wav) < 1000:
+            t_err = (trim_res.stderr or b"").decode("utf-8", errors="ignore").strip()
+            return False, f"خطا در برش صدا:\n{t_err[-400:]}"
 
         total_frames = max(1, int(duration * EQ_ONLY_FPS))
 
-        # ۲. استخراج ۳ باند واقعی از روی فایل برش‌خورده
         rhythm_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=45,lowpass=f=200")
         vocal_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=300,lowpass=f=3000")
         high_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=2200,lowpass=f=7000")
@@ -902,7 +912,6 @@ def build_black_eq_video(
         vocal_env = _normalize_dynamic_envelope(vocal_raw, attack=0.85, release=0.28, gamma=1.55)
         high_env = _normalize_dynamic_envelope(high_raw, attack=0.75, release=0.25, gamma=1.60)
 
-        # ۳. رندر ویدئو و چسباندن مستقیم به همان WAV برش‌خورده
         enc_cmd = [
             "ffmpeg",
             "-y",
@@ -929,17 +938,17 @@ def build_black_eq_video(
             "-c:v",
             "libx264",
             "-preset",
-            "fast",
+            "ultrafast",
             "-threads",
             "1",
             "-x264-params",
             "threads=1:rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1",
             "-crf",
-            "15",
+            "17",
             "-c:a",
             "aac",
             "-b:a",
-            "256k",
+            "192k",
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -948,11 +957,15 @@ def build_black_eq_video(
             output_path,
         ]
 
-        enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        enc_proc = subprocess.Popen(
+            enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
         written_frames = 0
 
         for f_idx in range(total_frames):
-            if enc_proc.poll() is not None or not enc_proc.stdin or enc_proc.stdin.closed:
+            if enc_proc.poll() is not None:
+                break
+            if not enc_proc.stdin or enc_proc.stdin.closed:
                 break
 
             frame_rgb = render_hd_black_equalizer_frame(
@@ -967,25 +980,42 @@ def build_black_eq_video(
             try:
                 enc_proc.stdin.write(frame_rgb.tobytes())
                 written_frames += 1
-            except (BrokenPipeError, ValueError):
+            except (BrokenPipeError, ValueError, OSError):
                 break
 
         if enc_proc.stdin and not enc_proc.stdin.closed:
-            enc_proc.stdin.close()
+            try:
+                enc_proc.stdin.close()
+            except Exception:
+                pass
 
-        _, enc_err_bytes = enc_proc.communicate(timeout=60)
+        _, enc_err_bytes = enc_proc.communicate(timeout=90)
         enc_err = (enc_err_bytes or b"").decode("utf-8", errors="ignore").strip()
 
-        if enc_proc.returncode not in (0, None) or not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
-            return False, f"خطا در ساخت اکولایزر (کد {enc_proc.returncode}):\n{enc_err[-600:]}"
+        if enc_proc.returncode not in (0, None):
+            if enc_proc.returncode == -9:
+                return False, "خطا در ffmpeg (کد -9): رم سرور در لحظه رندر پر شد."
+            return False, f"خطا در ffmpeg (کد {enc_proc.returncode}):\n{enc_err[-500:]}"
 
-        return True, f"اکولایزر واقعی و همگام با صدا ({duration:.0f} ثانیه | 30fps) آماده شد."
+        if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+            return False, f"فایل خروجی ساخته نشد:\n{enc_err[-400:]}"
+
+        return True, f"اکولایزر واقعی و همگام با صدا ({duration:.0f} ثانیه | {EQ_ONLY_FPS}fps) آماده شد."
 
     except Exception as e:
-        return False, f"خطا در ساخت اکولایزر: {str(e)[:300]}"
+        return False, f"خطا در ساخت اکولایزر: {type(e).__name__}: {str(e)[:250]}"
     finally:
+        if enc_proc is not None and enc_proc.poll() is None:
+            try:
+                enc_proc.kill()
+                enc_proc.communicate(timeout=5)
+            except Exception:
+                pass
         if os.path.exists(trimmed_wav):
-            os.remove(trimmed_wav)
+            try:
+                os.remove(trimmed_wav)
+            except Exception:
+                pass
 
 
 # ============================================================
