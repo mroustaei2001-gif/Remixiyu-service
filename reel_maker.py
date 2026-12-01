@@ -430,9 +430,9 @@ def draw_symmetrical_dot_bar_equalizer(
             continue
 
         if abs_u < 0.28:
-            energy = rhythm_amp * 0.55 + vocal_amp * 0.45
-        else:
             energy = rhythm_amp * 0.50 + vocal_amp * 0.50
+        else:
+            energy = rhythm_amp * 0.45 + vocal_amp * 0.55
 
         half_h = int(max_half_h * profile * (0.04 + energy * 1.15))
         half_h = max(2, min(max_half_h, half_h))
@@ -731,7 +731,7 @@ def build_synced_reel(
 
 
 # ============================================================
-# بخش ۲: اکولایزر طیف فرکانسی واقعی ۲۸ بانده (FFT 512) - بالانس ریتم و وکال
+# بخش ۲: اکولایزر ظریف و تک‌طرفه (۲۸ بانده FFT 512) با بالانس ریتم + وکال
 # ============================================================
 
 
@@ -781,10 +781,7 @@ def _extract_multiband_spectrum(
     sample_rate: int = 16000,
 ) -> list[list[float]]:
     """
-    استخراج طیف ۲۸ بانده با دقت بالا (FFT 512) و بالانس ریتم + وکال:
-    - باندهای 0 تا 5: بیس و ضرب (60Hz تا 240Hz)
-    - باندهای 6 تا 19: وکال و ملودی (250Hz تا 3400Hz) با وضوح بالا
-    - باندهای 20 تا 27: زیرصداها و ریتم‌های ریز (3400Hz تا 7200Hz)
+    استخراج طیف ۲۸ بانده (FFT 512) با بالانس ریتم + کمی وزن بیشتر روی وکال.
     """
     with tempfile.NamedTemporaryFile(suffix=".pcm", delete=False) as tf:
         pcm_path = tf.name
@@ -847,11 +844,11 @@ def _extract_multiband_spectrum(
         for b_idx, (b0, b1) in enumerate(band_ranges):
             seg = mags[b0:b1]
             if b_idx < 6:
-                weight = 0.85
+                weight = 0.82
             elif b_idx < 20:
-                weight = 1.45
+                weight = 1.58
             else:
-                weight = 1.85
+                weight = 1.80
             val = (sum(seg) / max(1, len(seg))) * weight
             frame_bands.append(val)
         raw_frames.append(frame_bands)
@@ -871,7 +868,7 @@ def _extract_multiband_spectrum(
             norm = (raw_frames[f][b] - band_floors[b]) / (band_ceils[b] - band_floors[b])
             norm = max(0.0, min(1.0, norm)) ** 1.18
 
-            attack = 0.68 if b < 6 else 0.76
+            attack = 0.68 if b < 6 else 0.78
             release = 0.28 if b < 6 else 0.34
             if norm > prev_bands[b]:
                 val = prev_bands[b] + attack * (norm - prev_bands[b])
@@ -879,12 +876,11 @@ def _extract_multiband_spectrum(
                 val = prev_bands[b] + release * (norm - prev_bands[b])
             cur_bands.append(val)
 
-        # ترکیب متعادل مرکز: بیس + حضور وکال تا وسط در زمان خواندن خالی نشود
+        # بالانس ۵۰-۵۰ مرکز بین ریتم و وکال (کمی بیشتر به سمت وکال)
         vocal_core = sum(cur_bands[7:17]) / 10.0
         for b in range(6):
-            cur_bands[b] = cur_bands[b] * 0.58 + vocal_core * 0.42
+            cur_bands[b] = cur_bands[b] * 0.50 + vocal_core * 0.50
 
-        # هموارسازی بسیار سبک بین میله‌های مجاور تا انعطاف و استقلال میله‌ها حفظ شود
         blended: list[float] = []
         for b in range(num_bands):
             left = cur_bands[b - 1] if b > 0 else cur_bands[b]
@@ -904,7 +900,11 @@ def render_hd_black_equalizer_frame(
     width: int = EQ_ONLY_WIDTH,
     height: int = EQ_ONLY_HEIGHT,
 ) -> Image.Image:
-    """رندر اکولایزر انعطاف‌پذیر و متقارن با بالانس ریتم و وکال."""
+    """
+    اکولایزر ظریف و تک‌طرفه (رو به بالا از خط پایه) مشابه طرح مرجع:
+    - بدون قله‌های بیش‌ازحد بلند
+    - میله‌های باریک و ظریف با سرِ گرد + نقطه‌های ریز در دو طرف
+    """
     core_col, glow_col = palette
 
     bg = Image.new("RGBA", (width, height), (0, 0, 0, 255))
@@ -914,25 +914,16 @@ def render_hd_black_equalizer_frame(
     draw_glow = ImageDraw.Draw(glow_layer)
     draw_main = ImageDraw.Draw(main_layer)
 
-    center_y = height // 2
-    pad_x = 30
-    wing_len = 56
+    base_y = height - 26
+    pad_x = 64
 
-    for dx in range(wing_len):
-        t = dx / max(1, wing_len - 1)
-        alpha = int(135 * (t ** 1.45))
-        col = (core_col[0], core_col[1], core_col[2], alpha)
-        lx = pad_x + dx
-        rx = width - 1 - pad_x - dx
-        draw_main.line([(lx, center_y), (lx, center_y + 1)], fill=col)
-        draw_main.line([(rx, center_y), (rx, center_y + 1)], fill=col)
-
-    inner_start = pad_x + wing_len + 10
-    inner_end = width - pad_x - wing_len - 10
+    inner_start = pad_x
+    inner_end = width - pad_x
     inner_w = inner_end - inner_start
-    bar_count = 61
+    bar_count = 65
     step_x = inner_w / max(1, bar_count - 1)
-    max_half_h = int(height * 0.43)
+
+    max_bar_h = int(height * 0.44)
     num_bands = max(1, len(bands))
 
     for i in range(bar_count):
@@ -940,42 +931,41 @@ def render_hd_black_equalizer_frame(
         abs_u = abs(u)
         x = int(round(inner_start + i * step_x))
 
-        if abs_u > 0.74:
-            fade = max(0.20, 1.0 - (abs_u - 0.74) / 0.28)
-            dot_alpha = int(205 * fade)
+        if abs_u > 0.72:
+            fade = max(0.18, 1.0 - (abs_u - 0.72) / 0.30)
+            dot_alpha = int(200 * fade)
             draw_main.ellipse(
-                (x - 1, center_y - 1, x + 1, center_y + 1),
+                (x - 1, base_y - 2, x + 1, base_y),
                 fill=(core_col[0], core_col[1], core_col[2], dot_alpha),
             )
             continue
 
-        norm_pos = abs_u / 0.74
+        norm_pos = abs_u / 0.72
         band_pos = norm_pos * (num_bands - 1)
         b_lo = int(band_pos)
         b_hi = min(num_bands - 1, b_lo + 1)
         frac = band_pos - b_lo
         energy = bands[b_lo] * (1.0 - frac) + bands[b_hi] * frac
 
-        edge_taper = math.cos(norm_pos * (math.pi / 2.0)) ** 0.45
+        edge_taper = math.cos(norm_pos * (math.pi / 2.0)) ** 0.55
 
-        half_h = int(max_half_h * edge_taper * (0.04 + energy * 1.05))
-        half_h = max(2, min(max_half_h, half_h))
+        bar_h = int(max_bar_h * edge_taper * (0.06 + energy * 0.92))
+        bar_h = max(3, min(max_bar_h, bar_h))
 
-        half_w = 2 if abs_u < 0.16 else 1
-        radius = half_w
-        y1 = center_y - half_h
-        y2 = center_y + half_h
+        half_w = 1
+        y1 = base_y - bar_h
+        y2 = base_y
 
-        glow_a = int(min(210, 35 + energy * 175) * max(0.28, edge_taper))
+        glow_a = int(min(185, 30 + energy * 150) * max(0.25, edge_taper))
         draw_glow.rounded_rectangle(
-            (x - half_w - 2, y1 - 2, x + half_w + 2, y2 + 2),
-            radius=radius + 2,
+            (x - half_w - 2, y1 - 2, x + half_w + 2, y2 + 1),
+            radius=3,
             fill=(glow_col[0], glow_col[1], glow_col[2], glow_a),
         )
         draw_main.rounded_rectangle(
             (x - half_w, y1, x + half_w, y2),
-            radius=radius,
-            fill=(core_col[0], core_col[1], core_col[2], 252),
+            radius=1,
+            fill=(core_col[0], core_col[1], core_col[2], 250),
         )
 
     glow_small = glow_layer.resize((width // 4, height // 4), Image.Resampling.BILINEAR)
@@ -1122,7 +1112,7 @@ def build_black_eq_video(
         if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
             return False, f"فایل خروجی ساخته نشد:\n{enc_err[-400:]}"
 
-        return True, f"اکولایزر طیف واقعی ۲۸ بانده ({duration:.0f} ثانیه | {EQ_ONLY_FPS}fps) آماده شد."
+        return True, f"اکولایزر ظریف و تک‌طرفه ({duration:.0f} ثانیه | {EQ_ONLY_FPS}fps) آماده شد."
 
     except Exception as e:
         return False, f"خطا در ساخت اکولایزر: {type(e).__name__}: {str(e)[:250]}"
