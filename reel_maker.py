@@ -731,19 +731,167 @@ def build_synced_reel(
 
 
 # ============================================================
-# بخش ۲: اکولایزر خالی مشکی HD با بالانس ریتم و وکال (مخصوص کپ‌کات)
+# بخش ۲: اکولایزر طیف فرکانسی واقعی (Real FFT) - حرکت مستقل میله‌ها
 # ============================================================
+
+
+def _radix2_fft_magnitudes(samples: list[float]) -> list[float]:
+    """محاسبه سریع FFT (256 نقطه) در پایتون خالص بدون نیاز به numpy."""
+    n = len(samples)
+    j = 0
+    re_arr = list(samples)
+    im_arr = [0.0] * n
+    for i in range(1, n):
+        bit = n >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j ^= bit
+        if i < j:
+            re_arr[i], re_arr[j] = re_arr[j], re_arr[i]
+
+    length = 2
+    while length <= n:
+        half = length >> 1
+        ang = -2.0 * math.pi / length
+        wlen_r = math.cos(ang)
+        wlen_i = math.sin(ang)
+        for i in range(0, n, length):
+            wr, wi = 1.0, 0.0
+            for k in range(half):
+                u_r = re_arr[i + k]
+                u_i = im_arr[i + k]
+                v_r = re_arr[i + k + half] * wr - im_arr[i + k + half] * wi
+                v_i = re_arr[i + k + half] * wi + im_arr[i + k + half] * wr
+                re_arr[i + k] = u_r + v_r
+                im_arr[i + k] = u_i + v_i
+                re_arr[i + k + half] = u_r - v_r
+                im_arr[i + k + half] = u_i - v_i
+                wr, wi = wr * wlen_r - wi * wlen_i, wr * wlen_i + wi * wlen_r
+        length <<= 1
+
+    half_n = n // 2
+    return [math.hypot(re_arr[i], im_arr[i]) for i in range(half_n)]
+
+
+def _extract_multiband_spectrum(
+    audio_path: str,
+    total_frames: int,
+    num_bands: int = 20,
+    sample_rate: int = 11025,
+) -> list[list[float]]:
+    """
+    استخراج طیف واقعی چندبانده (لوگاریتمی) برای هر فریم:
+    باند 0 = بیس عمیق (مرکز) ... باند آخر = فرکانس‌های بالا (کناره‌ها)
+    """
+    with tempfile.NamedTemporaryFile(suffix=".pcm", delete=False) as tf:
+        pcm_path = tf.name
+
+    cmd = [
+        "ffmpeg", "-y", "-threads", "1",
+        "-i", audio_path,
+        "-vn", "-f", "s16le", "-ac", "1", "-ar", str(sample_rate),
+        pcm_path,
+    ]
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45)
+        with open(pcm_path, "rb") as f:
+            raw = f.read()
+    except Exception as e:
+        _log(f"خطا در استخراج طیف صوتی: {e}")
+        return [[0.0] * num_bands for _ in range(total_frames)]
+    finally:
+        if os.path.exists(pcm_path):
+            try:
+                os.remove(pcm_path)
+            except Exception:
+                pass
+
+    if not raw:
+        return [[0.0] * num_bands for _ in range(total_frames)]
+
+    count = len(raw) // 2
+    samples = struct.unpack(f"<{count}h", raw[: count * 2])
+    fft_size = 256
+    hann = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / (fft_size - 1))) for i in range(fft_size)]
+
+    min_bin = 1
+    max_bin = (fft_size // 2) - 2
+    band_ranges: list[tuple[int, int]] = []
+    for b in range(num_bands):
+        t0 = b / num_bands
+        t1 = (b + 1) / num_bands
+        b0 = int(round(min_bin * ((max_bin / min_bin) ** t0)))
+        b1 = int(round(min_bin * ((max_bin / min_bin) ** t1)))
+        if b1 <= b0:
+            b1 = b0 + 1
+        band_ranges.append((min(b0, max_bin), min(b1, max_bin + 1)))
+
+    raw_frames: list[list[float]] = []
+    samples_per_frame = max(1, count // total_frames)
+
+    for f_idx in range(total_frames):
+        center_pos = f_idx * samples_per_frame
+        start_pos = max(0, min(count - fft_size, center_pos))
+        if count < fft_size:
+            chunk = [s / 32768.0 for s in samples] + [0.0] * (fft_size - count)
+        else:
+            chunk = [samples[start_pos + k] / 32768.0 for k in range(fft_size)]
+
+        windowed = [chunk[k] * hann[k] for k in range(fft_size)]
+        mags = _radix2_fft_magnitudes(windowed)
+
+        frame_bands: list[float] = []
+        for b_idx, (b0, b1) in enumerate(band_ranges):
+            seg = mags[b0:b1]
+            tilt = 1.0 + (b_idx / max(1, num_bands - 1)) * 1.6
+            val = (sum(seg) / max(1, len(seg))) * tilt
+            frame_bands.append(val)
+        raw_frames.append(frame_bands)
+
+    band_floors = [0.0] * num_bands
+    band_ceils = [1.0] * num_bands
+    for b in range(num_bands):
+        col = sorted(raw_frames[f][b] for f in range(total_frames))
+        band_floors[b] = col[int(len(col) * 0.12)]
+        band_ceils[b] = max(col[min(len(col) - 1, int(len(col) * 0.98))], band_floors[b] + 1e-4)
+
+    smoothed: list[list[float]] = []
+    prev_bands = [0.0] * num_bands
+    for f in range(total_frames):
+        cur_bands: list[float] = []
+        for b in range(num_bands):
+            norm = (raw_frames[f][b] - band_floors[b]) / (band_ceils[b] - band_floors[b])
+            norm = max(0.0, min(1.0, norm)) ** 1.35
+
+            attack = 0.78 if b < 6 else 0.72
+            release = 0.24 if b < 6 else 0.30
+            if norm > prev_bands[b]:
+                val = prev_bands[b] + attack * (norm - prev_bands[b])
+            else:
+                val = prev_bands[b] + release * (norm - prev_bands[b])
+            cur_bands.append(val)
+
+        blended: list[float] = []
+        for b in range(num_bands):
+            left = cur_bands[b - 1] if b > 0 else cur_bands[b]
+            right = cur_bands[b + 1] if b < num_bands - 1 else cur_bands[b]
+            blended.append(cur_bands[b] * 0.68 + (left + right) * 0.16)
+
+        smoothed.append(blended)
+        prev_bands = cur_bands
+
+    return smoothed
 
 
 def render_hd_black_equalizer_frame(
     f_idx: int,
-    rhythm_amp: float,
-    vocal_amp: float,
-    high_amp: float,
+    bands: list[float],
     palette: tuple[tuple[int, int, int], tuple[int, int, int]],
     width: int = EQ_ONLY_WIDTH,
     height: int = EQ_ONLY_HEIGHT,
 ) -> Image.Image:
+    """رندر اکولایزر طبیعی متقارن با حرکت کاملاً مستقل هر میله بر اساس طیف واقعی FFT."""
     core_col, glow_col = palette
 
     bg = Image.new("RGBA", (width, height), (0, 0, 0, 255))
@@ -771,15 +919,16 @@ def render_hd_black_equalizer_frame(
     inner_w = inner_end - inner_start
     bar_count = 57
     step_x = inner_w / max(1, bar_count - 1)
-    max_half_h = int(height * 0.40)
+    max_half_h = int(height * 0.42)
+    num_bands = max(1, len(bands))
 
     for i in range(bar_count):
         u = (i / max(1, bar_count - 1)) * 2.0 - 1.0
         abs_u = abs(u)
         x = int(round(inner_start + i * step_x))
 
-        if abs_u > 0.65:
-            fade = max(0.20, 1.0 - (abs_u - 0.65) / 0.37)
+        if abs_u > 0.72:
+            fade = max(0.20, 1.0 - (abs_u - 0.72) / 0.30)
             dot_alpha = int(205 * fade)
             draw_main.ellipse(
                 (x - 1, center_y - 1, x + 1, center_y + 1),
@@ -787,25 +936,24 @@ def render_hd_black_equalizer_frame(
             )
             continue
 
-        center_peak = math.exp(-((abs_u / 0.165) ** 2))
-        side_peak = 0.48 * math.exp(-(((abs_u - 0.44) / 0.115) ** 2))
-        profile = center_peak + side_peak
+        norm_pos = abs_u / 0.72
+        band_pos = norm_pos * (num_bands - 1)
+        b_lo = int(band_pos)
+        b_hi = min(num_bands - 1, b_lo + 1)
+        frac = band_pos - b_lo
+        energy = bands[b_lo] * (1.0 - frac) + bands[b_hi] * frac
 
-        # بالانس ریتم و وکال
-        if abs_u < 0.26:
-            energy = rhythm_amp * 0.55 + vocal_amp * 0.45
-        else:
-            energy = rhythm_amp * 0.45 + vocal_amp * 0.30 + high_amp * 0.25
+        edge_taper = math.cos(norm_pos * (math.pi / 2.0)) ** 0.65
 
-        half_h = int(max_half_h * profile * (0.04 + energy * 1.18))
+        half_h = int(max_half_h * edge_taper * (0.05 + energy * 1.08))
         half_h = max(2, min(max_half_h, half_h))
 
-        half_w = 2 if abs_u < 0.22 else 1
+        half_w = 2 if abs_u < 0.25 else 1
         radius = half_w
         y1 = center_y - half_h
         y2 = center_y + half_h
 
-        glow_a = int(min(210, 45 + energy * 165) * min(1.0, profile + 0.15))
+        glow_a = int(min(210, 35 + energy * 175) * max(0.25, edge_taper))
         draw_glow.rounded_rectangle(
             (x - half_w - 2, y1 - 2, x + half_w + 2, y2 + 2),
             radius=radius + 2,
@@ -864,21 +1012,14 @@ def build_black_eq_video(
         trim_cmd = [
             "ffmpeg",
             "-y",
-            "-threads",
-            "1",
-            "-ss",
-            f"{start_sec:.3f}",
-            "-i",
-            audio_path,
-            "-t",
-            f"{duration:.3f}",
+            "-threads", "1",
+            "-ss", f"{start_sec:.3f}",
+            "-i", audio_path,
+            "-t", f"{duration:.3f}",
             "-vn",
-            "-ac",
-            "2",
-            "-ar",
-            "44100",
-            "-c:a",
-            "pcm_s16le",
+            "-ac", "2",
+            "-ar", "44100",
+            "-c:a", "pcm_s16le",
             trimmed_wav,
         ]
         trim_res = subprocess.run(
@@ -890,55 +1031,32 @@ def build_black_eq_video(
 
         total_frames = max(1, int(duration * EQ_ONLY_FPS))
 
-        rhythm_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=45,lowpass=f=220")
-        vocal_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=300,lowpass=f=3000")
-        high_raw = _extract_raw_rms(trimmed_wav, total_frames, "highpass=f=2200,lowpass=f=7000")
-
-        rhythm_env = _normalize_dynamic_envelope(rhythm_raw, attack=0.88, release=0.28, gamma=1.40)
-        vocal_env = _normalize_dynamic_envelope(vocal_raw, attack=0.82, release=0.26, gamma=1.55)
-        high_env = _normalize_dynamic_envelope(high_raw, attack=0.78, release=0.25, gamma=1.50)
+        spectrum_frames = _extract_multiband_spectrum(
+            trimmed_wav, total_frames=total_frames, num_bands=20, sample_rate=11025
+        )
 
         enc_cmd = [
             "ffmpeg",
             "-y",
-            "-threads",
-            "1",
-            "-f",
-            "rawvideo",
-            "-vcodec",
-            "rawvideo",
-            "-s",
-            f"{EQ_ONLY_WIDTH}x{EQ_ONLY_HEIGHT}",
-            "-pix_fmt",
-            "rgb24",
-            "-r",
-            str(EQ_ONLY_FPS),
-            "-i",
-            "-",
-            "-i",
-            trimmed_wav,
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-threads",
-            "1",
-            "-x264-params",
-            "threads=1:rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1",
-            "-crf",
-            "17",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
+            "-threads", "1",
+            "-f", "rawvideo",
+            "-vcodec", "rawvideo",
+            "-s", f"{EQ_ONLY_WIDTH}x{EQ_ONLY_HEIGHT}",
+            "-pix_fmt", "rgb24",
+            "-r", str(EQ_ONLY_FPS),
+            "-i", "-",
+            "-i", trimmed_wav,
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-threads", "1",
+            "-x264-params", "threads=1:rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1",
+            "-crf", "17",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             "-shortest",
             output_path,
         ]
@@ -946,7 +1064,6 @@ def build_black_eq_video(
         enc_proc = subprocess.Popen(
             enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
         )
-        written_frames = 0
 
         for f_idx in range(total_frames):
             if enc_proc.poll() is not None:
@@ -956,16 +1073,13 @@ def build_black_eq_video(
 
             frame_rgb = render_hd_black_equalizer_frame(
                 f_idx=f_idx,
-                rhythm_amp=rhythm_env[f_idx],
-                vocal_amp=vocal_env[f_idx],
-                high_amp=high_env[f_idx],
+                bands=spectrum_frames[f_idx],
                 palette=selected_palette,
                 width=EQ_ONLY_WIDTH,
                 height=EQ_ONLY_HEIGHT,
             )
             try:
                 enc_proc.stdin.write(frame_rgb.tobytes())
-                written_frames += 1
             except (BrokenPipeError, ValueError, OSError):
                 break
 
@@ -995,7 +1109,7 @@ def build_black_eq_video(
         if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
             return False, f"فایل خروجی ساخته نشد:\n{enc_err[-400:]}"
 
-        return True, f"اکولایزر بالانس ریتم+وکال ({duration:.0f} ثانیه | {EQ_ONLY_FPS}fps) آماده شد."
+        return True, f"اکولایزر طیف واقعی ۲۰ بانده ({duration:.0f} ثانیه | {EQ_ONLY_FPS}fps) آماده شد."
 
     except Exception as e:
         return False, f"خطا در ساخت اکولایزر: {type(e).__name__}: {str(e)[:250]}"
@@ -1140,7 +1254,6 @@ def prepare_channel_music_package(
     cover_path = _get_active_cover_path()
     embed_cover_jpg, ready_thumb = _prepare_cover_images(cover_path, workdir)
 
-    # ۱. ساخت فایل کامل MP3
     full_cmd = ["ffmpeg", "-y", "-threads", "1", "-i", audio_path]
     if embed_cover_jpg:
         full_cmd.extend(["-i", embed_cover_jpg])
@@ -1176,7 +1289,6 @@ def prepare_channel_music_package(
         err = (e.stderr or b"").decode("utf-8", errors="ignore").strip()
         return False, f"خطا در ادیت فایل کامل موزیک:\n{err[-600:]}"
 
-    # ۲. محاسبه دقیق تایم شروع و مدت دمو
     if demo_start_str:
         demo_start = max(0.0, parse_time_to_seconds(demo_start_str))
         if demo_start >= total_dur - 2.0:
