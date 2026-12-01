@@ -731,12 +731,12 @@ def build_synced_reel(
 
 
 # ============================================================
-# بخش ۲: اکولایزر طیف فرکانسی واقعی (Real FFT) - حرکت مستقل میله‌ها
+# بخش ۲: اکولایزر طیف فرکانسی واقعی ۲۸ بانده (FFT 512) - بالانس ریتم و وکال
 # ============================================================
 
 
 def _radix2_fft_magnitudes(samples: list[float]) -> list[float]:
-    """محاسبه سریع FFT (256 نقطه) در پایتون خالص بدون نیاز به numpy."""
+    """محاسبه سریع FFT در پایتون خالص بدون نیاز به numpy."""
     n = len(samples)
     j = 0
     re_arr = list(samples)
@@ -777,12 +777,14 @@ def _radix2_fft_magnitudes(samples: list[float]) -> list[float]:
 def _extract_multiband_spectrum(
     audio_path: str,
     total_frames: int,
-    num_bands: int = 20,
-    sample_rate: int = 11025,
+    num_bands: int = 28,
+    sample_rate: int = 16000,
 ) -> list[list[float]]:
     """
-    استخراج طیف واقعی چندبانده (لوگاریتمی) برای هر فریم:
-    باند 0 = بیس عمیق (مرکز) ... باند آخر = فرکانس‌های بالا (کناره‌ها)
+    استخراج طیف ۲۸ بانده با دقت بالا (FFT 512) و بالانس ریتم + وکال:
+    - باندهای 0 تا 5: بیس و ضرب (60Hz تا 240Hz)
+    - باندهای 6 تا 19: وکال و ملودی (250Hz تا 3400Hz) با وضوح بالا
+    - باندهای 20 تا 27: زیرصداها و ریتم‌های ریز (3400Hz تا 7200Hz)
     """
     with tempfile.NamedTemporaryFile(suffix=".pcm", delete=False) as tf:
         pcm_path = tf.name
@@ -812,11 +814,11 @@ def _extract_multiband_spectrum(
 
     count = len(raw) // 2
     samples = struct.unpack(f"<{count}h", raw[: count * 2])
-    fft_size = 256
+    fft_size = 512
     hann = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / (fft_size - 1))) for i in range(fft_size)]
 
-    min_bin = 1
-    max_bin = (fft_size // 2) - 2
+    min_bin = 2
+    max_bin = 230
     band_ranges: list[tuple[int, int]] = []
     for b in range(num_bands):
         t0 = b / num_bands
@@ -844,8 +846,13 @@ def _extract_multiband_spectrum(
         frame_bands: list[float] = []
         for b_idx, (b0, b1) in enumerate(band_ranges):
             seg = mags[b0:b1]
-            tilt = 1.0 + (b_idx / max(1, num_bands - 1)) * 1.6
-            val = (sum(seg) / max(1, len(seg))) * tilt
+            if b_idx < 6:
+                weight = 0.85
+            elif b_idx < 20:
+                weight = 1.45
+            else:
+                weight = 1.85
+            val = (sum(seg) / max(1, len(seg))) * weight
             frame_bands.append(val)
         raw_frames.append(frame_bands)
 
@@ -853,8 +860,8 @@ def _extract_multiband_spectrum(
     band_ceils = [1.0] * num_bands
     for b in range(num_bands):
         col = sorted(raw_frames[f][b] for f in range(total_frames))
-        band_floors[b] = col[int(len(col) * 0.12)]
-        band_ceils[b] = max(col[min(len(col) - 1, int(len(col) * 0.98))], band_floors[b] + 1e-4)
+        band_floors[b] = col[int(len(col) * 0.10)]
+        band_ceils[b] = max(col[min(len(col) - 1, int(len(col) * 0.97))], band_floors[b] + 1e-4)
 
     smoothed: list[list[float]] = []
     prev_bands = [0.0] * num_bands
@@ -862,21 +869,27 @@ def _extract_multiband_spectrum(
         cur_bands: list[float] = []
         for b in range(num_bands):
             norm = (raw_frames[f][b] - band_floors[b]) / (band_ceils[b] - band_floors[b])
-            norm = max(0.0, min(1.0, norm)) ** 1.35
+            norm = max(0.0, min(1.0, norm)) ** 1.18
 
-            attack = 0.78 if b < 6 else 0.72
-            release = 0.24 if b < 6 else 0.30
+            attack = 0.68 if b < 6 else 0.76
+            release = 0.28 if b < 6 else 0.34
             if norm > prev_bands[b]:
                 val = prev_bands[b] + attack * (norm - prev_bands[b])
             else:
                 val = prev_bands[b] + release * (norm - prev_bands[b])
             cur_bands.append(val)
 
+        # ترکیب متعادل مرکز: بیس + حضور وکال تا وسط در زمان خواندن خالی نشود
+        vocal_core = sum(cur_bands[7:17]) / 10.0
+        for b in range(6):
+            cur_bands[b] = cur_bands[b] * 0.58 + vocal_core * 0.42
+
+        # هموارسازی بسیار سبک بین میله‌های مجاور تا انعطاف و استقلال میله‌ها حفظ شود
         blended: list[float] = []
         for b in range(num_bands):
             left = cur_bands[b - 1] if b > 0 else cur_bands[b]
             right = cur_bands[b + 1] if b < num_bands - 1 else cur_bands[b]
-            blended.append(cur_bands[b] * 0.68 + (left + right) * 0.16)
+            blended.append(cur_bands[b] * 0.80 + (left + right) * 0.10)
 
         smoothed.append(blended)
         prev_bands = cur_bands
@@ -891,7 +904,7 @@ def render_hd_black_equalizer_frame(
     width: int = EQ_ONLY_WIDTH,
     height: int = EQ_ONLY_HEIGHT,
 ) -> Image.Image:
-    """رندر اکولایزر طبیعی متقارن با حرکت کاملاً مستقل هر میله بر اساس طیف واقعی FFT."""
+    """رندر اکولایزر انعطاف‌پذیر و متقارن با بالانس ریتم و وکال."""
     core_col, glow_col = palette
 
     bg = Image.new("RGBA", (width, height), (0, 0, 0, 255))
@@ -902,8 +915,8 @@ def render_hd_black_equalizer_frame(
     draw_main = ImageDraw.Draw(main_layer)
 
     center_y = height // 2
-    pad_x = 32
-    wing_len = 62
+    pad_x = 30
+    wing_len = 56
 
     for dx in range(wing_len):
         t = dx / max(1, wing_len - 1)
@@ -917,9 +930,9 @@ def render_hd_black_equalizer_frame(
     inner_start = pad_x + wing_len + 10
     inner_end = width - pad_x - wing_len - 10
     inner_w = inner_end - inner_start
-    bar_count = 57
+    bar_count = 61
     step_x = inner_w / max(1, bar_count - 1)
-    max_half_h = int(height * 0.42)
+    max_half_h = int(height * 0.43)
     num_bands = max(1, len(bands))
 
     for i in range(bar_count):
@@ -927,8 +940,8 @@ def render_hd_black_equalizer_frame(
         abs_u = abs(u)
         x = int(round(inner_start + i * step_x))
 
-        if abs_u > 0.72:
-            fade = max(0.20, 1.0 - (abs_u - 0.72) / 0.30)
+        if abs_u > 0.74:
+            fade = max(0.20, 1.0 - (abs_u - 0.74) / 0.28)
             dot_alpha = int(205 * fade)
             draw_main.ellipse(
                 (x - 1, center_y - 1, x + 1, center_y + 1),
@@ -936,24 +949,24 @@ def render_hd_black_equalizer_frame(
             )
             continue
 
-        norm_pos = abs_u / 0.72
+        norm_pos = abs_u / 0.74
         band_pos = norm_pos * (num_bands - 1)
         b_lo = int(band_pos)
         b_hi = min(num_bands - 1, b_lo + 1)
         frac = band_pos - b_lo
         energy = bands[b_lo] * (1.0 - frac) + bands[b_hi] * frac
 
-        edge_taper = math.cos(norm_pos * (math.pi / 2.0)) ** 0.65
+        edge_taper = math.cos(norm_pos * (math.pi / 2.0)) ** 0.45
 
-        half_h = int(max_half_h * edge_taper * (0.05 + energy * 1.08))
+        half_h = int(max_half_h * edge_taper * (0.04 + energy * 1.05))
         half_h = max(2, min(max_half_h, half_h))
 
-        half_w = 2 if abs_u < 0.25 else 1
+        half_w = 2 if abs_u < 0.16 else 1
         radius = half_w
         y1 = center_y - half_h
         y2 = center_y + half_h
 
-        glow_a = int(min(210, 35 + energy * 175) * max(0.25, edge_taper))
+        glow_a = int(min(210, 35 + energy * 175) * max(0.28, edge_taper))
         draw_glow.rounded_rectangle(
             (x - half_w - 2, y1 - 2, x + half_w + 2, y2 + 2),
             radius=radius + 2,
@@ -1032,7 +1045,7 @@ def build_black_eq_video(
         total_frames = max(1, int(duration * EQ_ONLY_FPS))
 
         spectrum_frames = _extract_multiband_spectrum(
-            trimmed_wav, total_frames=total_frames, num_bands=20, sample_rate=11025
+            trimmed_wav, total_frames=total_frames, num_bands=28, sample_rate=16000
         )
 
         enc_cmd = [
@@ -1109,7 +1122,7 @@ def build_black_eq_video(
         if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
             return False, f"فایل خروجی ساخته نشد:\n{enc_err[-400:]}"
 
-        return True, f"اکولایزر طیف واقعی ۲۰ بانده ({duration:.0f} ثانیه | {EQ_ONLY_FPS}fps) آماده شد."
+        return True, f"اکولایزر طیف واقعی ۲۸ بانده ({duration:.0f} ثانیه | {EQ_ONLY_FPS}fps) آماده شد."
 
     except Exception as e:
         return False, f"خطا در ساخت اکولایزر: {type(e).__name__}: {str(e)[:250]}"
