@@ -47,9 +47,9 @@ FALLBACK_AI_MODEL_2 = os.getenv('FALLBACK_AI_MODEL_2', 'openrouter/free').strip(
 AI_MAX_ATTEMPTS = int(os.getenv('AI_MAX_ATTEMPTS', '2'))
 
 # ==========================================
-# تنظیمات حالت تست (پس از اتمام تست در Railway مقدار TEST_MODE را false بگذارید)
+# تنظیمات کانال مقصد و حالت تست
 # ==========================================
-TEST_MODE = os.getenv('TEST_MODE', 'true').lower() == 'true'
+TEST_MODE = os.getenv('TEST_MODE', 'false').lower() == 'true'
 TEST_CHANNEL = '@xibopay'
 MAIN_CHANNEL = os.getenv('TARGET_CHANNEL', '@remixiyu')
 
@@ -75,7 +75,9 @@ SOURCE_MUSIC_CHANNELS = [
     'resanejavon',
     'RiMixaM',
     'Remix',
-    'PLAYVIBES'
+    'PLAYVIBES',
+    'rapgamenews',
+    'EXTASYMinD',
 ]
 FOREIGN_MUSIC_CHANNEL = 'DEEPHOUSEMUZIX'
 
@@ -108,6 +110,7 @@ bot_client = TelegramClient('bot_session', API_ID, API_HASH)
 MUSIC_QUEUE = []
 PHOTO_QUEUE = []
 SEEN_TRACKS = set()
+SEEN_CANONICAL_TRACKS = set()
 SEEN_PHOTOS = set()
 CACHED_GEMINI_MODEL = None
 RECENT_CAPTIONS = []
@@ -115,7 +118,10 @@ RECENT_CAPTIONS = []
 if os.path.exists(SEEN_FILE):
     try:
         with open(SEEN_FILE, "r", encoding="utf-8") as f:
-            SEEN_TRACKS = set(line.strip() for line in f if line.strip())
+            for line in f:
+                val = line.strip()
+                if val:
+                    SEEN_TRACKS.add(val)
         log(f"Loaded {len(SEEN_TRACKS)} tracks from history.")
     except Exception as e:
         log(f"Storage Music Error: {e}")
@@ -129,12 +135,94 @@ if os.path.exists(SEEN_PHOTOS_FILE):
         log(f"Storage Photo Error: {e}")
 
 
+def normalize_persian_arabic(text: str) -> str:
+    if not text:
+        return ""
+    replacements = {
+        "ي": "ی",
+        "ى": "ی",
+        "ك": "ک",
+        "ة": "ه",
+        "ؤ": "و",
+        "إ": "ا",
+        "أ": "ا",
+        "آ": "ا",
+        "\u200c": " ",
+    }
+    for src, dst in replacements.items():
+        text = text.replace(src, dst)
+    return text
+
+
+def canonicalize_track_key(title: str) -> str:
+    """تبدیل نام موزیک به فرم استاندارد برای تشخیص آهنگ‌های مشابه با نام متفاوت."""
+    if not title:
+        return ""
+    text = normalize_persian_arabic(title.lower())
+    text = re.sub(r'@[A-Za-z0-9_\u0600-\u06FF]+', ' ', text)
+    text = re.sub(r'https?://\S+|t\.me/\S+|www\.\S+', ' ', text)
+    text = re.sub(r'[\(\[\{].*?[\)\]\}]', ' ', text)
+    # حذف برچسب‌های رایج نسخه‌ها و کیفیت‌ها
+    noise_words = {
+        "remix", "rmx", "org", "original", "version", "ver", "edit", "vip",
+        "slowed", "reverb", "bass", "boosted", "club", "radio", "mix",
+        "320", "128", "kbps", "mp3", "music", "track", "ریمیکس", "ورژن",
+        "ادیت", "بیس", "اسلو", "موزیک", "اهنگ", "آهنگ", "کانال", "تلگرام"
+    }
+    tokens = re.findall(r'[a-z0-9\u0600-\u06FF]+', text)
+    filtered = [tok for tok in tokens if tok not in noise_words and len(tok) > 1]
+    if not filtered:
+        filtered = [tok for tok in tokens if tok not in noise_words]
+    return " ".join(filtered)
+
+
+def is_similar_to_seen_track(raw_title: str, clean_title: str) -> bool:
+    """بررسی شباهت نام موزیک با موزیک‌های قبلی حتی وقتی نام‌ها کمی متفاوت باشند."""
+    canon = canonicalize_track_key(clean_title or raw_title)
+    if not canon:
+        return False
+
+    if canon in SEEN_CANONICAL_TRACKS:
+        return True
+
+    canon_compact = re.sub(r'\s+', '', canon)
+    for seen_canon in SEEN_CANONICAL_TRACKS:
+        if len(seen_canon) < 3:
+            continue
+        seen_compact = re.sub(r'\s+', '', seen_canon)
+        if canon == seen_canon:
+            return True
+        if len(canon_compact) >= 4 and len(seen_compact) >= 4:
+            if canon_compact in seen_compact or seen_compact in canon_compact:
+                shorter = min(len(canon_compact), len(seen_compact))
+                longer = max(len(canon_compact), len(seen_compact))
+                if shorter / longer >= 0.65:
+                    return True
+
+        words_a = set(canon.split())
+        words_b = set(seen_canon.split())
+        if words_a and words_b:
+            overlap = len(words_a & words_b)
+            union = len(words_a | words_b)
+            if overlap >= 2 and (overlap / union) >= 0.60:
+                return True
+
+    return False
+
+
+def register_seen_track_keys(*keys: str):
+    for k in keys:
+        if k:
+            SEEN_TRACKS.add(k)
+            c = canonicalize_track_key(k)
+            if c:
+                SEEN_CANONICAL_TRACKS.add(c)
+
+
 def save_seen_track(track_key: str):
     if not track_key:
         return
-    SEEN_TRACKS.add(track_key)
-    if TEST_MODE:
-        return
+    register_seen_track_keys(track_key)
     try:
         with open(SEEN_FILE, "a", encoding="utf-8") as f:
             f.write(f"{track_key}\n")
@@ -178,26 +266,48 @@ def set_last_processed_slot(slot_key: str):
 def clean_track_name(title):
     if not title:
         return "Remix"
-    title = re.sub(r'@[A-Za-z0-9_]+', '', title)
-    title = re.sub(r'https?://\S+', '', title)
+    title = normalize_persian_arabic(title)
+    title = re.sub(r'@[A-Za-z0-9_\u0600-\u06FF]+', '', title)
+    title = re.sub(r'https?://\S+|t\.me/\S+', '', title, flags=re.IGNORECASE)
     title = re.sub(r'[\(\[\{].*?[\)\]\}]', '', title)
+    title = re.sub(r'\s{2,}', ' ', title).strip(" -–—|_")
     return title.strip() or "Remix"
 
 
-def is_promotional_tag(text: str) -> bool:
+def is_promotional_or_channel_tag(text: str) -> bool:
+    """تشخیص اینکه متن مربوط به کانال‌های دیگر، آیدی، تلگرام یا تگ تبلیغاتی است."""
     if not text:
         return True
-    promo_pattern = r'(?:https?://|t\.me/|telegram\.me/|@|www\.|\.(?:com|org|net|ir|me|co)|کانال|channel|remix|ریمیکس)'
-    return bool(re.search(promo_pattern, text, re.IGNORECASE))
+    normalized = normalize_persian_arabic(text.strip())
+    if not normalized:
+        return True
+
+    promo_pattern = (
+        r'(?:https?://|t\.me/|telegram\.me/|tg://|@|www\.|\b'
+        r'(?:tel|telegram|channel|ch|id|bot|proxy|music|remix|mp3|ir|com|org|net|me|co)\b'
+        r'|تلگرام|کانال|ایدی|آیدی|چنل|ریمیکس)'
+    )
+    return bool(re.search(promo_pattern, normalized, re.IGNORECASE))
 
 
-def get_clean_artist(performer: str) -> str:
-    if not performer or is_promotional_tag(performer):
-        return ""
-    cleaned = re.sub(r'@[A-Za-z0-9_]+', '', performer)
-    cleaned = re.sub(r'https?://\S+', '', cleaned)
-    cleaned = cleaned.strip()
-    return "" if is_promotional_tag(cleaned) else cleaned
+def get_clean_artist_or_channel_label(performer: str, main_channel_username: str) -> str:
+    """
+    اگر نام واقعی خواننده/ریمیکسر تشخیص داده شود همان را برمی‌گرداند؛
+    در غیر این صورت (اگر آیدی کانال دیگر، tel، telegram، تلگرام، @ و... باشد) شناسه کانال اصلی را برمی‌گرداند.
+    """
+    fallback_label = f"t.me/{main_channel_username}"
+    if not performer or is_promotional_or_channel_tag(performer):
+        return fallback_label
+
+    cleaned = normalize_persian_arabic(performer)
+    cleaned = re.sub(r'@[A-Za-z0-9_\u0600-\u06FF]+', '', cleaned)
+    cleaned = re.sub(r'https?://\S+|t\.me/\S+', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\s{2,}', ' ', cleaned).strip(" -–—|/\\")
+
+    if not cleaned or is_promotional_or_channel_tag(cleaned):
+        return fallback_label
+
+    return cleaned
 
 
 def register_caption_and_return(caption: str) -> str:
@@ -262,9 +372,10 @@ def build_vibe_prompt(track_name: str, artist_name: str, is_audio_included: bool
         "بر اساس نام و فضای ترک، یک جمله وایبی و حسی بساز.\n"
     )
 
+    artist_hint = f" و هنرمند «{artist_name}»" if artist_name and not is_promotional_or_channel_tag(artist_name) else ""
+
     return (
-        f"این ترک یک ریمیکس/آهنگ با عنوان «{track_name}»"
-        f"{f' و هنرمند «{artist_name}»' if artist_name else ''} است.\n"
+        f"این ترک یک ریمیکس/آهنگ با عنوان «{track_name}»{artist_hint} است.\n"
         f"{source_hint}"
         "خروجی را دقیقاً به صورت یک JSON معتبر با این فیلدها برگردان:\n"
         '{\n'
@@ -527,7 +638,10 @@ async def load_history_from_target():
         "akharin shab"
     ]
     for b in blocked_keywords:
-        SEEN_TRACKS.add(b)
+        register_seen_track_keys(b)
+
+    for existing in list(SEEN_TRACKS):
+        register_seen_track_keys(existing)
 
     if TEST_MODE:
         log("TEST_MODE active: skipping target channel history sync for faster test.")
@@ -539,20 +653,19 @@ async def load_history_from_target():
         p_count = 0
         async for msg in user_client.iter_messages(TARGET_CHANNEL, limit=300):
             if msg.audio:
-                SEEN_TRACKS.add(f"doc_{msg.audio.id}")
+                register_seen_track_keys(f"doc_{msg.audio.id}")
                 for attr in msg.audio.attributes:
                     if isinstance(attr, DocumentAttributeAudio):
                         t = clean_track_name(attr.title or "").lower()
                         if t:
-                            SEEN_TRACKS.add(t)
-                            SEEN_TRACKS.add(f"{t}_{attr.duration or 0}")
+                            register_seen_track_keys(t, f"{t}_{attr.duration or 0}")
                             t_count += 1
             if msg.text:
                 for line in msg.text.splitlines():
                     if "name:" in line.lower():
                         cleaned_line = clean_track_name(line.split(":")[-1]).lower()
                         if cleaned_line:
-                            SEEN_TRACKS.add(cleaned_line)
+                            register_seen_track_keys(cleaned_line)
                             t_count += 1
 
             if msg.photo:
@@ -741,6 +854,7 @@ async def scan_music_cycle():
 
                 collected_candidates = []
                 batch_seen = set()
+                batch_canon_seen = set()
 
                 for ch in all_channels:
                     try:
@@ -763,23 +877,27 @@ async def scan_music_cycle():
                             if any(w in raw_title.lower() for w in ['demo', 'دمو', 'preview']):
                                 continue
 
-                            clean_title = clean_track_name(raw_title).lower()
-                            track_key = f"{clean_title}_{duration}"
+                            clean_title = clean_track_name(raw_title)
+                            clean_title_lower = clean_title.lower()
+                            canon_key = canonicalize_track_key(clean_title)
+                            track_key = f"{clean_title_lower}_{duration}"
                             doc_key = f"doc_{msg.audio.id}"
 
                             is_duplicate = False
                             if (
                                 doc_key in SEEN_TRACKS
                                 or track_key in SEEN_TRACKS
-                                or clean_title in SEEN_TRACKS
+                                or clean_title_lower in SEEN_TRACKS
                                 or doc_key in batch_seen
                                 or track_key in batch_seen
-                                or clean_title in batch_seen
+                                or clean_title_lower in batch_seen
+                                or (canon_key and canon_key in batch_canon_seen)
+                                or is_similar_to_seen_track(raw_title, clean_title)
                             ):
                                 is_duplicate = True
                             else:
                                 for seen in list(SEEN_TRACKS):
-                                    if len(seen) > 4 and not seen.startswith("doc_") and (seen in clean_title or clean_title in seen):
+                                    if len(seen) > 4 and not seen.startswith("doc_") and (seen in clean_title_lower or clean_title_lower in seen):
                                         is_duplicate = True
                                         break
 
@@ -788,7 +906,9 @@ async def scan_music_cycle():
 
                             batch_seen.add(doc_key)
                             batch_seen.add(track_key)
-                            batch_seen.add(clean_title)
+                            batch_seen.add(clean_title_lower)
+                            if canon_key:
+                                batch_canon_seen.add(canon_key)
 
                             is_foreign = (ch == FOREIGN_MUSIC_CHANNEL)
                             collected_candidates.append({
@@ -797,7 +917,8 @@ async def scan_music_cycle():
                                 'is_foreign': is_foreign,
                                 'date': msg.date,
                                 'key': track_key,
-                                'clean_title': clean_title,
+                                'clean_title': clean_title_lower,
+                                'canon_key': canon_key,
                                 'doc_key': doc_key,
                                 'title': raw_title,
                                 'performer': raw_performer,
@@ -812,9 +933,13 @@ async def scan_music_cycle():
                 for item in collected_candidates:
                     if len(MUSIC_QUEUE) >= 10:
                         break
+                    if is_similar_to_seen_track(item['title'], item['clean_title']):
+                        continue
                     save_seen_track(item['key'])
                     save_seen_track(item['clean_title'])
                     save_seen_track(item['doc_key'])
+                    if item.get('canon_key'):
+                        SEEN_CANONICAL_TRACKS.add(item['canon_key'])
                     MUSIC_QUEUE.append(item)
                     log(f"Music Queued (Newest): {item['title']} ({item['duration']}s) from {item['channel']} (Total: {len(MUSIC_QUEUE)})")
 
@@ -866,14 +991,8 @@ async def broadcast_package(include_photo: bool, label: str) -> bool:
             duration = m_item.get('duration') or 0
 
             track_name = clean_track_name(raw_title)
-            valid_artist = get_clean_artist(raw_performer)
-
-            if valid_artist:
-                display_title = f"{track_name} - @{clean_target}"
-                display_performer = valid_artist
-            else:
-                display_title = track_name
-                display_performer = f"T.me/{clean_target}"
+            display_title = f"{track_name} - @{clean_target}"
+            display_performer = get_clean_artist_or_channel_label(raw_performer, clean_target)
 
             temp_full = f"full_{fresh_music_msg.id}.mp3"
             temp_demo = f"demo_{fresh_music_msg.id}.ogg"
@@ -887,7 +1006,7 @@ async def broadcast_package(include_photo: bool, label: str) -> bool:
             ai_desc = await generate_ai_music_description(
                 audio_file_path=temp_demo if os.path.exists(temp_demo) else temp_full,
                 track_name=track_name,
-                artist_name=valid_artist,
+                artist_name=display_performer,
             )
 
             proxy_link = await get_latest_proxy()
