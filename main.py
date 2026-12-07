@@ -273,18 +273,29 @@ def clean_track_name(title):
     title = re.sub(r'\s{2,}', ' ', title).strip(" -–—|_")
     return title.strip() or "Remix"
 
+KNOWN_SOURCE_CHANNELS = {
+    'remixeqofli', 'urap_ufarsi', 'urap', 'ufarsi', 'melody9', 'resanejavon',
+    'remixam', 'remix', 'playvibes', 'rapgamenews', 'extasymind',
+    'deephousemuzix', 'ahngamw', 'repfrasi', 'xibopay', 'iroproxy'
+}
+
 
 def is_promotional_or_channel_tag(text: str) -> bool:
-    """تشخیص اینکه متن مربوط به کانال‌های دیگر، آیدی، تلگرام یا تگ تبلیغاتی است."""
+    """تشخیص دقیق آیدی کانال‌ها، کلمات تبلیغاتی و کانال‌های منبع."""
     if not text:
         return True
-    normalized = normalize_persian_arabic(text.strip())
+    normalized = normalize_persian_arabic(text.strip()).lower()
     if not normalized:
+        return True
+
+    # بررسی مستقیم نام کانال‌های منبع یا کلمات مرتبط با تلگرام/کانال
+    tokens = re.findall(r'[a-z0-9_\u0600-\u06FF]+', normalized)
+    if any(tok in KNOWN_SOURCE_CHANNELS for tok in tokens):
         return True
 
     promo_pattern = (
         r'(?:https?://|t\.me/|telegram\.me/|tg://|@|www\.|\b'
-        r'(?:tel|telegram|channel|ch|id|bot|proxy|music|remix|mp3|ir|com|org|net|me|co)\b'
+        r'(?:tel|tele|telegram|channel|ch|id|bot|proxy|music|remix|mp3|ir|com|org|net|me|co)\b'
         r'|تلگرام|کانال|ایدی|آیدی|چنل|ریمیکس)'
     )
     return bool(re.search(promo_pattern, normalized, re.IGNORECASE))
@@ -292,17 +303,31 @@ def is_promotional_or_channel_tag(text: str) -> bool:
 
 def get_clean_artist_or_channel_label(performer: str, main_channel_username: str) -> str:
     """
-    اگر نام واقعی خواننده/ریمیکسر تشخیص داده شود همان را برمی‌گرداند؛
-    در غیر این صورت (اگر آیدی کانال دیگر، tel، telegram، تلگرام، @ و... باشد) شناسه کانال اصلی را برمی‌گرداند.
+    اگر نام واقعی خواننده/آرتیست تشخیص داده شود همان را برمی‌گرداند؛
+    در غیر این صورت (اگر آیدی کانال دیگر، تلگرام، tel، repfrasi و... باشد) t.me/<کانال_اصلی> برمی‌گرداند.
     """
-    fallback_label = f"t.me/{main_channel_username}"
+    clean_main = (main_channel_username or 'remixiyu').lstrip('@').strip()
+    fallback_label = f"t.me/{clean_main}"
+
     if not performer or is_promotional_or_channel_tag(performer):
         return fallback_label
 
     cleaned = normalize_persian_arabic(performer)
-    cleaned = re.sub(r'@[A-Za-z0-9_\u0600-\u06FF]+', '', cleaned)
-    cleaned = re.sub(r'https?://\S+|t\.me/\S+', '', cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r'\s{2,}', ' ', cleaned).strip(" -–—|/\\")
+    cleaned = re.sub(r'@[A-Za-z0-9_\u0600-\u06FF]+', ' ', cleaned)
+    cleaned = re.sub(r'https?://\S+|t\.me/\S+|telegram\.me/\S+', ' ', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r'\b(?:tel|tele|telegram|channel|ch|id|bot|proxy|music|remix)\b|تلگرام|کانال|ایدی|آیدی|چنل|ریمیکس',
+        ' ',
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+
+    # حذف توکن‌هایی که نام کانال‌های منبع هستند
+    parts = [
+        p for p in re.split(r'\s+', cleaned.strip())
+        if p and p.lower() not in KNOWN_SOURCE_CHANNELS
+    ]
+    cleaned = ' '.join(parts).strip(" -–—|/\\.,:;")
 
     if not cleaned or is_promotional_or_channel_tag(cleaned):
         return fallback_label
