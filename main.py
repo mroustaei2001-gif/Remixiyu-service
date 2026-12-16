@@ -58,13 +58,11 @@ PROXY_CHANNEL = 'iRoProxy'
 
 log(f"Mode: {'TEST' if TEST_MODE else 'PRODUCTION'} | Target Channel: {TARGET_CHANNEL}")
 
-# جدول زمان‌بندی:
+# جدول زمان‌بندی: ۱۴:۰۰ ظهر، ۲۰:۰۰ شب، ۰۰:۰۰ بامداد
 SCHEDULE_CONFIG = {
-    (10, 0): True,    # ۱۰:۰۰ صبح -> عکس + ۲ دمو و ۲ موزیک کامل
-    (14, 0): False,   # ۱۴:۰۰ ظهر -> فقط ۲ دمو و ۲ موزیک کامل
-    (18, 0): True,    # ۱۸:۰۰ عصر -> عکس + ۲ دمو و ۲ موزیک کامل
-    (22, 0): True,    # ۲۲:۰۰ شب -> عکس + ۲ دمو و ۲ موزیک کامل
-    (1, 30): False    # ۰۱:۳۰ بامداد -> فقط ۲ دمو و ۲ موزیک کامل
+    (14, 0): False,   # ۱۴:۰۰ ظهر -> ۲ دمو و ۲ موزیک کامل
+    (20, 0): True,    # ۲۰:۰۰ شب -> عکس + ۲ دمو و ۲ موزیک کامل
+    (0, 0): True,     # ۰۰:۰۰ بامداد -> عکس + ۲ دمو و ۲ موزیک کامل
 }
 
 # لیست کانال‌های موزیک
@@ -162,7 +160,6 @@ def canonicalize_track_key(title: str) -> str:
     text = re.sub(r'@[A-Za-z0-9_\u0600-\u06FF]+', ' ', text)
     text = re.sub(r'https?://\S+|t\.me/\S+|www\.\S+', ' ', text)
     text = re.sub(r'[\(\[\{].*?[\)\]\}]', ' ', text)
-    # حذف برچسب‌های رایج نسخه‌ها و کیفیت‌ها
     noise_words = {
         "remix", "rmx", "org", "original", "version", "ver", "edit", "vip",
         "slowed", "reverb", "bass", "boosted", "club", "radio", "mix",
@@ -273,9 +270,10 @@ def clean_track_name(title):
     title = re.sub(r'\s{2,}', ' ', title).strip(" -–—|_")
     return title.strip() or "Remix"
 
+
 KNOWN_SOURCE_CHANNELS = {
-    'remixeqofli', 'urap_ufarsi', 'urap', 'ufarsi', 'melody9', 'resanejavon',
-    'remixam', 'remix', 'playvibes', 'rapgamenews', 'extasymind',
+    'remixeqofli', 'urap_ufarsi', 'urapufarsi', 'urap', 'ufarsi', 'melody9',
+    'resanejavon', 'remixam', 'remix', 'playvibes', 'rapgamenews', 'extasymind',
     'deephousemuzix', 'ahngamw', 'repfrasi', 'xibopay', 'iroproxy'
 }
 
@@ -288,14 +286,18 @@ def is_promotional_or_channel_tag(text: str) -> bool:
     if not normalized:
         return True
 
-    # بررسی مستقیم نام کانال‌های منبع یا کلمات مرتبط با تلگرام/کانال
     tokens = re.findall(r'[a-z0-9_\u0600-\u06FF]+', normalized)
-    if any(tok in KNOWN_SOURCE_CHANNELS for tok in tokens):
+    compact = re.sub(r'[^a-z0-9\u0600-\u06FF]', '', normalized)
+
+    if any(tok in KNOWN_SOURCE_CHANNELS for tok in tokens) or compact in KNOWN_SOURCE_CHANNELS:
+        return True
+
+    if any(k in compact for k in ('telegram', 'تلگرام', 'کانال', 'چنل', 'ایدی', 'آیدی', 'repfrasi', 'urapufarsi')):
         return True
 
     promo_pattern = (
-        r'(?:https?://|t\.me/|telegram\.me/|tg://|@|www\.|\b'
-        r'(?:tel|tele|telegram|channel|ch|id|bot|proxy|music|remix|mp3|ir|com|org|net|me|co)\b'
+        r'(?:https?://|t\.me/|telegram\.me/|tg://|@|www\.'
+        r'|(?:^|[\s._-])(?:tel|tele|telegram|channel|ch|id|bot|proxy|music|remix|mp3|ir|com|org|net|me|co)(?:$|[\s._-])'
         r'|تلگرام|کانال|ایدی|آیدی|چنل|ریمیکس)'
     )
     return bool(re.search(promo_pattern, normalized, re.IGNORECASE))
@@ -304,7 +306,7 @@ def is_promotional_or_channel_tag(text: str) -> bool:
 def get_clean_artist_or_channel_label(performer: str, main_channel_username: str) -> str:
     """
     اگر نام واقعی خواننده/آرتیست تشخیص داده شود همان را برمی‌گرداند؛
-    در غیر این صورت (اگر آیدی کانال دیگر، تلگرام، tel، repfrasi و... باشد) t.me/<کانال_اصلی> برمی‌گرداند.
+    در غیر این صورت (اگر آیدی کانال دیگر، تلگرام، tel، repfrasi، URAP UfARsI و... باشد) t.me/<کانال_اصلی> برمی‌گرداند.
     """
     clean_main = (main_channel_username or 'remixiyu').lstrip('@').strip()
     fallback_label = f"t.me/{clean_main}"
@@ -316,16 +318,15 @@ def get_clean_artist_or_channel_label(performer: str, main_channel_username: str
     cleaned = re.sub(r'@[A-Za-z0-9_\u0600-\u06FF]+', ' ', cleaned)
     cleaned = re.sub(r'https?://\S+|t\.me/\S+|telegram\.me/\S+', ' ', cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(
-        r'\b(?:tel|tele|telegram|channel|ch|id|bot|proxy|music|remix)\b|تلگرام|کانال|ایدی|آیدی|چنل|ریمیکس',
+        r'(?:^|[\s._-])(?:tel|tele|telegram|channel|ch|id|bot|proxy|music|remix)(?:$|[\s._-])|تلگرام|کانال|ایدی|آیدی|چنل|ریمیکس',
         ' ',
         cleaned,
         flags=re.IGNORECASE,
     )
 
-    # حذف توکن‌هایی که نام کانال‌های منبع هستند
     parts = [
         p for p in re.split(r'\s+', cleaned.strip())
-        if p and p.lower() not in KNOWN_SOURCE_CHANNELS
+        if p and not is_promotional_or_channel_tag(p)
     ]
     cleaned = ' '.join(parts).strip(" -–—|/\\.,:;")
 
