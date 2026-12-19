@@ -65,17 +65,18 @@ SCHEDULE_CONFIG = {
     (0, 0): True,     # ۰۰:۰۰ بامداد -> عکس + ۲ دمو و ۲ موزیک کامل
 }
 
-# لیست کانال‌های موزیک
+# لیست کانال‌های موزیک به ترتیب اولویت (ahnGamw از لینک دعوت t.imem.me اضافه شد)
 SOURCE_MUSIC_CHANNELS = [
     'ReMiXeQofli',
+    'ahnGamw',
     'urap_ufarsi',
+    'PLAYVIBES',
+    'rapgamenews',
+    'EXTASYMinD',
     'melody9',
     'resanejavon',
     'RiMixaM',
     'Remix',
-    'PLAYVIBES',
-    'rapgamenews',
-    'EXTASYMinD',
 ]
 FOREIGN_MUSIC_CHANNEL = 'DEEPHOUSEMUZIX'
 
@@ -869,95 +870,114 @@ async def scan_photos_cycle():
         await asyncio.sleep(60)
 
 
+def _is_duplicate_track(raw_title, clean_title, clean_title_lower, track_key, doc_key, canon_key, batch_seen, batch_canon_seen):
+    if (
+        doc_key in SEEN_TRACKS
+        or track_key in SEEN_TRACKS
+        or clean_title_lower in SEEN_TRACKS
+        or doc_key in batch_seen
+        or track_key in batch_seen
+        or clean_title_lower in batch_seen
+        or (canon_key and canon_key in batch_canon_seen)
+        or is_similar_to_seen_track(raw_title, clean_title)
+    ):
+        return True
+    for seen in list(SEEN_TRACKS):
+        if len(seen) > 4 and not seen.startswith("doc_") and (seen in clean_title_lower or clean_title_lower in seen):
+            return True
+    return False
+
+
 async def scan_music_cycle():
+    """اسکن اولویت‌دار منابع با تنوع کانالی و عقب‌گرد خودکار به پست‌های قدیمی‌تر در صورت نبودِ ترک جدید."""
     while True:
         try:
             await ensure_connection()
-            if len(MUSIC_QUEUE) < 8:
-                all_channels = list(SOURCE_MUSIC_CHANNELS)
-                if FOREIGN_MUSIC_CHANNEL not in all_channels:
-                    all_channels.append(FOREIGN_MUSIC_CHANNEL)
+            if len(MUSIC_QUEUE) < 10:
+                priority_channels = list(SOURCE_MUSIC_CHANNELS)
+                if FOREIGN_MUSIC_CHANNEL not in priority_channels:
+                    priority_channels.append(FOREIGN_MUSIC_CHANNEL)
 
-                collected_candidates = []
                 batch_seen = set()
                 batch_canon_seen = set()
+                per_channel_picks = {}
 
-                for ch in all_channels:
-                    try:
-                        async for msg in user_client.iter_messages(ch, limit=15):
-                            if not msg.audio:
-                                continue
+                for depth_limit in (20, 80, 250):
+                    for priority_idx, ch in enumerate(priority_channels):
+                        if len(per_channel_picks.get(ch, [])) >= 2:
+                            continue
+                        try:
+                            async for msg in user_client.iter_messages(ch, limit=depth_limit):
+                                if not msg.audio:
+                                    continue
 
-                            duration = 0
-                            raw_title = ""
-                            raw_performer = ""
-                            for attr in msg.audio.attributes:
-                                if isinstance(attr, DocumentAttributeAudio):
-                                    duration = attr.duration or 0
-                                    raw_title = attr.title or ""
-                                    raw_performer = attr.performer or ""
+                                duration = 0
+                                raw_title = ""
+                                raw_performer = ""
+                                for attr in msg.audio.attributes:
+                                    if isinstance(attr, DocumentAttributeAudio):
+                                        duration = attr.duration or 0
+                                        raw_title = attr.title or ""
+                                        raw_performer = attr.performer or ""
 
-                            if duration < 100 or duration > 600:
-                                continue
+                                if duration < 100 or duration > 600:
+                                    continue
 
-                            if any(w in raw_title.lower() for w in ['demo', 'دمو', 'preview']):
-                                continue
+                                if any(w in raw_title.lower() for w in ['demo', 'دمو', 'preview']):
+                                    continue
 
-                            clean_title = clean_track_name(raw_title)
-                            clean_title_lower = clean_title.lower()
-                            canon_key = canonicalize_track_key(clean_title)
-                            track_key = f"{clean_title_lower}_{duration}"
-                            doc_key = f"doc_{msg.audio.id}"
+                                clean_title = clean_track_name(raw_title)
+                                clean_title_lower = clean_title.lower()
+                                canon_key = canonicalize_track_key(clean_title)
+                                track_key = f"{clean_title_lower}_{duration}"
+                                doc_key = f"doc_{msg.audio.id}"
 
-                            is_duplicate = False
-                            if (
-                                doc_key in SEEN_TRACKS
-                                or track_key in SEEN_TRACKS
-                                or clean_title_lower in SEEN_TRACKS
-                                or doc_key in batch_seen
-                                or track_key in batch_seen
-                                or clean_title_lower in batch_seen
-                                or (canon_key and canon_key in batch_canon_seen)
-                                or is_similar_to_seen_track(raw_title, clean_title)
-                            ):
-                                is_duplicate = True
-                            else:
-                                for seen in list(SEEN_TRACKS):
-                                    if len(seen) > 4 and not seen.startswith("doc_") and (seen in clean_title_lower or clean_title_lower in seen):
-                                        is_duplicate = True
-                                        break
+                                if _is_duplicate_track(
+                                    raw_title, clean_title, clean_title_lower,
+                                    track_key, doc_key, canon_key, batch_seen, batch_canon_seen
+                                ):
+                                    continue
 
-                            if is_duplicate:
-                                continue
+                                batch_seen.update((doc_key, track_key, clean_title_lower))
+                                if canon_key:
+                                    batch_canon_seen.add(canon_key)
 
-                            batch_seen.add(doc_key)
-                            batch_seen.add(track_key)
-                            batch_seen.add(clean_title_lower)
-                            if canon_key:
-                                batch_canon_seen.add(canon_key)
+                                is_foreign = (ch == FOREIGN_MUSIC_CHANNEL)
+                                per_channel_picks.setdefault(ch, []).append({
+                                    'chat': ch,
+                                    'id': msg.id,
+                                    'is_foreign': is_foreign,
+                                    'priority': priority_idx,
+                                    'depth': depth_limit,
+                                    'date': msg.date,
+                                    'key': track_key,
+                                    'clean_title': clean_title_lower,
+                                    'canon_key': canon_key,
+                                    'doc_key': doc_key,
+                                    'title': raw_title,
+                                    'performer': raw_performer,
+                                    'duration': duration,
+                                    'channel': ch
+                                })
 
-                            is_foreign = (ch == FOREIGN_MUSIC_CHANNEL)
-                            collected_candidates.append({
-                                'chat': ch,
-                                'id': msg.id,
-                                'is_foreign': is_foreign,
-                                'date': msg.date,
-                                'key': track_key,
-                                'clean_title': clean_title_lower,
-                                'canon_key': canon_key,
-                                'doc_key': doc_key,
-                                'title': raw_title,
-                                'performer': raw_performer,
-                                'duration': duration,
-                                'channel': ch
-                            })
-                    except Exception as ch_err:
-                        log(f"Music Scan Channel Error on {ch}: {ch_err}")
+                                if len(per_channel_picks[ch]) >= 2:
+                                    break
+                        except Exception as ch_err:
+                            log(f"Music Scan Channel Error on {ch} (limit={depth_limit}): {ch_err}")
 
-                collected_candidates.sort(key=lambda x: x['date'], reverse=True)
+                    total_found = sum(len(v) for v in per_channel_picks.values())
+                    if total_found >= 10:
+                        break
 
-                for item in collected_candidates:
-                    if len(MUSIC_QUEUE) >= 10:
+                ordered_candidates = []
+                for r in range(2):
+                    for ch in priority_channels:
+                        picks = per_channel_picks.get(ch) or []
+                        if r < len(picks):
+                            ordered_candidates.append(picks[r])
+
+                for item in ordered_candidates:
+                    if len(MUSIC_QUEUE) >= 12:
                         break
                     if is_similar_to_seen_track(item['title'], item['clean_title']):
                         continue
@@ -967,7 +987,10 @@ async def scan_music_cycle():
                     if item.get('canon_key'):
                         SEEN_CANONICAL_TRACKS.add(item['canon_key'])
                     MUSIC_QUEUE.append(item)
-                    log(f"Music Queued (Newest): {item['title']} ({item['duration']}s) from {item['channel']} (Total: {len(MUSIC_QUEUE)})")
+                    log(
+                        f"Music Queued [P{item['priority']} depth={item['depth']}]: "
+                        f"{item['title']} ({item['duration']}s) from {item['channel']} (Total: {len(MUSIC_QUEUE)})"
+                    )
 
         except Exception as e:
             log(f"Music Cycle Error: {e}")
@@ -1006,6 +1029,8 @@ async def broadcast_package(include_photo: bool, label: str) -> bool:
 
     prepared_tracks = []
     for idx in range(2):
+        if not MUSIC_QUEUE:
+            break
         m_item = MUSIC_QUEUE.pop(0)
         try:
             fresh_music_msg = await user_client.get_messages(m_item['chat'], ids=m_item['id'])
